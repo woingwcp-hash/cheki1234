@@ -135,19 +135,28 @@ window.PCApp = {
     });
   },
 
-  async deleteActiveSeries() {
-    const s = this.getActiveSeries();
-    if (!s || !confirm(`確定要刪除「${s.title}」整套小卡圖鑑嗎？`)) return;
-    this.state.seriesList = this.state.seriesList.filter(x => x.id !== s.id);
-    this.state.activeSeriesId = this.state.seriesList[0]?.id || '';
-    localStorage.setItem('pc_active_series_id', this.state.activeSeriesId);
+  async deleteSeriesById(seriesId) {
+    const targetId = String(seriesId);
+    this.state.seriesList = this.state.seriesList.filter(x => String(x.id) !== targetId);
+    if (!this.state.seriesList.some(x => x.id === this.state.activeSeriesId)) {
+      this.state.activeSeriesId = this.state.seriesList[0]?.id || '';
+      localStorage.setItem('pc_active_series_id', this.state.activeSeriesId);
+    }
     if (this.db) {
       await new Promise(res => {
         const tx = this.db.transaction('series', 'readwrite');
-        tx.objectStore('series').delete(s.id);
-        tx.oncomplete = res; tx.onerror = res;
+        tx.objectStore('series').delete(seriesId);
+        tx.oncomplete = res;
+        tx.onerror = res;
+        tx.onabort = res;
       });
     }
+  },
+
+  async deleteActiveSeries() {
+    const s = this.getActiveSeries();
+    if (!s || !confirm(`確定要刪除「${s.title}」整套小卡圖鑑嗎？`)) return;
+    await this.deleteSeriesById(s.id);
     this.renderDex();
   },
 
@@ -2900,19 +2909,41 @@ Object.assign(PCApp, {
         </div>
 
         <!-- ☁️ 小卡圖鑑備份與 Google Drive 同步 -->
-        <div id="pcBackupModal" class="hidden fixed inset-0 z-[136] bg-black/80 flex items-center justify-center p-3">
-          <div class="bg-[#FFF9FB] w-full max-w-md rounded-3xl neo-box p-4 space-y-3 text-zinc-900">
+        <div id="pcBackupModal" class="hidden fixed inset-0 z-[136] bg-black/80 flex items-center justify-center p-3 overflow-y-auto">
+          <div class="bg-[#FFF9FB] w-full max-w-md rounded-3xl neo-box p-4 space-y-3 text-zinc-900 max-h-[92vh] overflow-y-auto">
             <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
               <div>
                 <h3 class="font-black text-base leading-tight">💾 小卡圖鑑備份與雲端同步</h3>
                 <p class="text-[10px] font-bold text-zinc-500">獨立保存所有系列、預覽切格與高清掃描真卡</p>
               </div>
-              <button type="button" onclick="document.getElementById('pcBackupModal').classList.add('hidden')" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm">✕</button>
+              <button type="button" onclick="document.getElementById('pcBackupModal').classList.add('hidden')" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm shrink-0">✕</button>
             </div>
-            <p id="pcBackupStatusText" class="text-xs font-bold text-zinc-600 bg-sky-50 border border-sky-200 rounded-xl p-2.5"></p>
+            <div class="rounded-2xl border border-sky-200 bg-sky-50 p-2.5 space-y-2">
+              <p id="pcBackupStatusText" class="text-xs font-bold text-zinc-700"></p>
+              <div id="pcCloudProgressWrap" class="hidden space-y-1 pt-0.5">
+                <p id="pcCloudProgressText" class="text-[11px] font-black text-blue-700">準備中...</p>
+                <div class="w-full h-2.5 rounded-full bg-white border border-cheki-dark overflow-hidden">
+                  <div id="pcCloudProgressBar" class="h-full bg-gradient-to-r from-sky-500 to-pink-500 transition-all duration-200" style="width: 0%"></div>
+                </div>
+              </div>
+            </div>
             <div class="space-y-2">
-              <button type="button" onclick="PCApp.syncPhotocardsToDrive()" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-sky-400 to-blue-500 text-white neo-btn font-black text-xs">☁️ 同步小卡圖鑑至 Google Drive</button>
-              <button type="button" onclick="PCApp.restorePhotocardsFromDrive()" class="w-full py-2.5 rounded-2xl bg-emerald-300 text-zinc-950 neo-btn font-black text-xs">⬇️ 從 Google Drive 還原小卡圖鑑</button>
+              <button type="button" onclick="PCApp.syncPhotocardsToDrive()" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-sky-400 to-blue-500 text-white neo-btn font-black text-xs">☁️ 增量同步小卡圖鑑至 Google Drive</button>
+              <button type="button" onclick="PCApp.restorePhotocardsFromDrive()" class="w-full py-2.5 rounded-2xl bg-emerald-300 text-zinc-950 neo-btn font-black text-xs">⬇️ 從 Google Drive 增量還原小卡圖鑑</button>
+              <div class="rounded-2xl border-2 border-zinc-200 bg-white p-2.5 space-y-1.5 text-[11px] font-bold text-zinc-700">
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input id="pcGdriveCleanOrphansCb" type="checkbox" checked class="w-4 h-4 accent-blue-500 rounded">
+                  <span>備份時同步將本機已刪除嘅舊系列移至 Drive 垃圾桶</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input id="pcGdriveMirrorRestoreCb" type="checkbox" class="w-4 h-4 accent-pink-500 rounded">
+                  <span>還原時使用「完整鏡像覆蓋」（移除雲端沒有嘅本機系列）</span>
+                </label>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" id="pcBackupAuthBtn" onclick="PCApp.openGoogleAuthSettingsFromPc()" class="py-2 px-2 rounded-2xl bg-amber-100 border-2 border-cheki-dark text-zinc-900 font-black text-[11px] truncate active:scale-95">🔑 設定 Client ID</button>
+                <button type="button" onclick="if(typeof window.switchGoogleDriveAccount==='function') window.switchGoogleDriveAccount(); else PCApp.openGoogleAuthSettingsFromPc();" class="py-2 px-2 rounded-2xl bg-white border-2 border-cheki-dark text-zinc-900 font-black text-[11px] truncate active:scale-95">👤 切換 Google 帳號</button>
+              </div>
               <div class="grid grid-cols-2 gap-2 pt-1">
                 <button type="button" onclick="PCApp.exportPhotocardJson()" class="py-2.5 rounded-2xl bg-amber-200 text-zinc-950 neo-btn font-black text-xs">📥 匯出本機 .json</button>
                 <button type="button" onclick="document.getElementById('pcJsonImportInput').click()" class="py-2.5 rounded-2xl bg-white neo-btn font-black text-xs">📤 匯入 .json 還原</button>
@@ -3870,104 +3901,468 @@ Object.assign(PCApp, {
     // ------------------------------------------------------------------------
     // 4. 本機 JSON 備份與 Google Drive 增量同步
     // ------------------------------------------------------------------------
+    getSeriesSyncSig(s) {
+      if (!s || typeof s !== 'object') return '';
+      const digest = JSON.stringify(s, (k, v) => {
+        if (typeof v === 'string' && v.length >= 256) {
+          const mid = (v.length >> 1) - 32;
+          return `~${v.length}:${v.slice(0, 64)}:${v.slice(mid, mid + 64)}:${v.slice(-64)}`;
+        }
+        return v;
+      });
+      let h1 = 2166136261;
+      let h2 = 0x811c9dc5 ^ digest.length;
+      for (let i = 0; i < digest.length; i++) {
+        const ch = digest.charCodeAt(i);
+        h1 ^= ch;
+        h1 = Math.imul(h1, 16777619);
+        h2 ^= (ch + i) & 0xffff;
+        h2 = Math.imul(h2, 16777619);
+      }
+      return `v2_${digest.length}_${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+    },
+
+    setPcCloudProgressUI(visible, text = '', pct = 0) {
+      const wrap = document.getElementById('pcCloudProgressWrap');
+      const txtEl = document.getElementById('pcCloudProgressText');
+      const barEl = document.getElementById('pcCloudProgressBar');
+      if (wrap) wrap.classList.toggle('hidden', !visible);
+      if (txtEl && text) txtEl.textContent = text;
+      if (barEl) barEl.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    },
+
+    openGoogleAuthSettingsFromPc() {
+      document.getElementById('pcBackupModal')?.classList.add('hidden');
+      if (typeof window.openCloudSyncModal === 'function') {
+        window.openCloudSyncModal();
+        const cfgBox = document.getElementById('gdriveClientConfigBox');
+        if (cfgBox) cfgBox.classList.remove('hidden');
+        setTimeout(() => document.getElementById('gdriveClientIdInput')?.focus(), 80);
+      } else {
+        alert('請先確認主程式的 Google Drive 雲端同步模組已載入！');
+      }
+    },
+
     openPcBackupModal() {
+      this.setPcCloudProgressUI(false);
       const totalSeries = this.state.seriesList.length;
       const totalOwned = this.state.seriesList.reduce((acc, s) => acc + s.slots.filter(x => x.qty > 0).length, 0);
       const totalReal = this.state.seriesList.reduce((acc, s) => acc + s.slots.filter(x => Boolean(x.realImg)).length, 0);
-      const lastCloud = localStorage.getItem('pc_last_cloud_sync');
+      const lastCloud = localStorage.getItem('pc_last_cloud_sync') || localStorage.getItem('cheki_last_cloud_sync');
       const stEl = document.getElementById('pcBackupStatusText');
       if (stEl) {
         stEl.textContent = `目前共 ${totalSeries} 套圖鑑（已點亮 ${totalOwned} 張 · 掃描真卡 ${totalReal} 張）` +
           (lastCloud ? ` · 上次雲端同步：${lastCloud.replace('T', ' ').slice(0, 16)}` : '');
       }
+      const authBtn = document.getElementById('pcBackupAuthBtn');
+      if (authBtn) {
+        const cid = typeof getSavedGoogleClientId === 'function' ? getSavedGoogleClientId() : '';
+        const hintEmail = (localStorage.getItem('cheki_google_login_hint') || '').trim();
+        if (!cid || !cid.includes('.apps.googleusercontent.com')) {
+          authBtn.className = 'py-2 px-2 rounded-2xl bg-amber-100 border-2 border-cheki-dark text-zinc-900 font-black text-[11px] truncate active:scale-95';
+          authBtn.textContent = '⚙️ 設定 Client ID';
+        } else {
+          authBtn.className = 'py-2 px-2 rounded-2xl bg-sky-50 border-2 border-cheki-dark text-blue-900 font-black text-[11px] truncate active:scale-95';
+          authBtn.textContent = hintEmail ? `🔑 ${hintEmail.split('@')[0]}` : '🔑 Client ID 設定';
+        }
+      }
       document.getElementById('pcBackupModal')?.classList.remove('hidden');
+      if (typeof loadGoogleGisSdk === 'function') loadGoogleGisSdk().catch(() => {});
     },
 
     exportPhotocardJson() {
-      const payload = { type: 'ChekiPocket_PhotocardDex', version: 2, exportedAt: new Date().toISOString(), seriesList: this.state.seriesList };
-      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json;charset=utf-8' });
-      this.triggerBlobDownload(blob, `PhotocardDex_Backup_${this.state.seriesList.length}series_${new Date().toISOString().slice(0, 10)}.json`);
+      const list = this.state.seriesList || [];
+      const chunks = [
+        '{"type":"ChekiPocket_PhotocardDex","version":2,"exportedAt":',
+        JSON.stringify(new Date().toISOString()),
+        ',"seriesList":['
+      ];
+      for (let i = 0; i < list.length; i++) {
+        if (i > 0) chunks.push(',');
+        chunks.push(JSON.stringify(list[i]));
+      }
+      chunks.push(']}');
+      const blob = new Blob(chunks, { type: 'application/json;charset=utf-8' });
+      this.triggerBlobDownload(blob, `PhotocardDex_Backup_${list.length}series_${new Date().toISOString().slice(0, 10)}.json`);
       if (typeof window.showChekiToast === 'function') window.showChekiToast('📥 小卡圖鑑備份檔已下載！');
     },
 
-    importPhotocardJson(e) {
+    async importPhotocardJson(e) {
       const file = e.target.files?.[0];
-      e.target.value = '';
+      if (e.target) e.target.value = '';
       if (!file) return;
-      const reader = new FileReader();
-      reader.onload = async (ev) => {
-        try {
-          const parsed = JSON.parse(ev.target.result);
-          const list = Array.isArray(parsed.seriesList) ? parsed.seriesList : [];
-          if (list.length === 0) throw new Error('檔案中找不到小卡圖鑑資料');
-          for (const s of list) if (s?.id && Array.isArray(s.slots)) await this.saveSeries(s);
-          await this.loadSeriesList();
-          this.renderDex();
-          document.getElementById('pcBackupModal')?.classList.add('hidden');
-          alert(`✅ 成功還原 ${list.length} 套小卡圖鑑！`);
-        } catch (err) {
-          alert('❌ 匯入失敗：' + (err.message || err));
+      if (file.size === 0) {
+        return alert('❌ 選取的檔案為 0 KB 空檔案，請確認備份檔已完整下載！');
+      }
+
+      const CHUNK_SIZE = 4 * 1024 * 1024;
+      const decoder = new TextDecoder('utf-8');
+      let started = false;
+      let rootType = '';
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      let expectingTopKey = false;
+      let capturingTopKey = false;
+      let topKeyBuf = '';
+      let activeTopKey = '';
+      let inTargetArray = false;
+      let targetArrayDepth = 0;
+      let inSingleSeries = false;
+      let seriesParts = [];
+      let count = 0;
+
+      try {
+        this.setPcCloudProgressUI(true, '⏳ 正在串流匯入小卡圖鑑...', 5);
+        let offset = 0;
+        while (offset < file.size) {
+          const sliceBuf = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+          offset += CHUNK_SIZE;
+          const isEOF = offset >= file.size;
+          const chunkStr = decoder.decode(sliceBuf, { stream: !isEOF });
+          const len = chunkStr.length;
+          let seriesCopyStart = inSingleSeries ? 0 : -1;
+
+          for (let i = 0; i < len; i++) {
+            const code = chunkStr.charCodeAt(i);
+            if (inString) {
+              if (escaped) {
+                escaped = false;
+                if (capturingTopKey && topKeyBuf.length < 40) topKeyBuf += chunkStr[i];
+                continue;
+              }
+              if (code === 92) { escaped = true; continue; }
+              if (code === 34) {
+                inString = false;
+                if (capturingTopKey) capturingTopKey = false;
+                continue;
+              }
+              if (capturingTopKey && topKeyBuf.length < 40) topKeyBuf += chunkStr[i];
+              continue;
+            }
+
+            if (!started) {
+              if (code <= 32 || code === 0xFEFF) continue;
+              if (code === 123) { started = true; rootType = 'object'; depth = 1; expectingTopKey = true; continue; }
+              if (code === 91) { started = true; rootType = 'array'; depth = 1; inTargetArray = true; targetArrayDepth = 1; continue; }
+              throw new Error(`檔案開頭並非有效 JSON 格式（首字元：${chunkStr.slice(i, i + 12)}）`);
+            }
+
+            if (code === 34) {
+              inString = true;
+              if (rootType === 'object' && !inTargetArray && depth === 1 && expectingTopKey) {
+                capturingTopKey = true;
+                topKeyBuf = '';
+              }
+              continue;
+            }
+
+            if (rootType === 'object' && !inTargetArray && depth === 1) {
+              if (code === 58) { expectingTopKey = false; activeTopKey = topKeyBuf; continue; }
+              if (code === 44) { expectingTopKey = true; activeTopKey = ''; continue; }
+            }
+
+            if (code === 123 || code === 91) {
+              if (rootType === 'object' && !inTargetArray && depth === 1 && code === 91 &&
+                  (activeTopKey === 'seriesList' || activeTopKey === 'photocardSeries')) {
+                inTargetArray = true;
+                targetArrayDepth = 2;
+                depth = 2;
+                continue;
+              }
+              if (inTargetArray && !inSingleSeries && depth === targetArrayDepth && code === 123) {
+                inSingleSeries = true;
+                seriesParts = [];
+                seriesCopyStart = i;
+                depth++;
+                continue;
+              }
+              depth++;
+              continue;
+            }
+
+            if (code === 125 || code === 93) {
+              if (inSingleSeries) {
+                depth--;
+                if (depth === targetArrayDepth && code === 125) {
+                  if (seriesCopyStart !== -1) seriesParts.push(chunkStr.slice(seriesCopyStart, i + 1));
+                  const singleJson = seriesParts.join('');
+                  inSingleSeries = false;
+                  seriesParts = [];
+                  seriesCopyStart = -1;
+                  try {
+                    const sObj = JSON.parse(singleJson);
+                    if (sObj?.id && Array.isArray(sObj.slots)) {
+                      await this.saveSeries(sObj);
+                      count++;
+                      const pct = Math.min(95, Math.round((offset / file.size) * 90));
+                      this.setPcCloudProgressUI(true, `⏳ 已匯入 ${count} 套小卡圖鑑...`, pct);
+                    }
+                  } catch (_) {}
+                }
+                continue;
+              }
+              if (inTargetArray && depth === targetArrayDepth && code === 93) {
+                depth--;
+                inTargetArray = false;
+                continue;
+              }
+              depth--;
+              continue;
+            }
+          }
+
+          if (inSingleSeries && seriesCopyStart !== -1) {
+            seriesParts.push(chunkStr.slice(seriesCopyStart));
+          }
         }
-      };
-      reader.readAsText(file);
+
+        if (count === 0) throw new Error('檔案中找不到小卡圖鑑資料');
+        await this.loadSeriesList();
+        this.renderDex();
+        this.setPcCloudProgressUI(false);
+        document.getElementById('pcBackupModal')?.classList.add('hidden');
+        alert(`✅ 成功還原 ${count} 套小卡圖鑑！`);
+      } catch (err) {
+        this.setPcCloudProgressUI(false);
+        alert('❌ 匯入失敗：' + (err.message || err));
+      }
+    },
+
+    async syncSeriesWithDriveFolder(folderId, remoteFiles, opts = {}) {
+      const { cleanDeleted = true, onProgress = null } = opts;
+      if (!this.db) await this.loadSeriesList();
+
+      const remotePcMap = new Map();
+      (remoteFiles || []).forEach(f => {
+        if (f.name && f.name.startsWith('pc_series_') && f.name.endsWith('.json')) {
+          const sid = String((f.appProperties && f.appProperties.seriesId) || f.name.slice(10, -5));
+          const sig = (f.appProperties && f.appProperties.sig) || '';
+          if (!remotePcMap.has(sid)) {
+            remotePcMap.set(sid, { fileId: f.id, sig, name: f.name });
+          }
+        }
+      });
+
+      const list = this.state.seriesList || [];
+      const uploadQueue = [];
+      const currentIds = new Set();
+
+      list.forEach(s => {
+        if (!s || !s.id) return;
+        const sid = String(s.id);
+        currentIds.add(sid);
+        const curSig = this.getSeriesSyncSig(s);
+        const remote = remotePcMap.get(sid);
+        if (!remote || remote.sig !== curSig) {
+          uploadQueue.push({ series: s, sid, curSig, existingFileId: remote ? remote.fileId : null });
+        }
+      });
+
+      const skipped = list.length - uploadQueue.length;
+      let uploaded = 0;
+
+      for (const task of uploadQueue) {
+        const blob = new Blob([JSON.stringify(task.series)], { type: 'application/json;charset=utf-8' });
+        await gdriveUploadMultipart({
+          fileId: task.existingFileId,
+          name: `pc_series_${task.sid}.json`,
+          folderId,
+          contentBlob: blob,
+          mimeType: 'application/json',
+          appProperties: { seriesId: task.sid, sig: task.curSig }
+        });
+        uploaded++;
+        if (onProgress) onProgress(uploaded, uploadQueue.length, task.series.title || task.sid);
+      }
+
+      let trashed = 0;
+      if (cleanDeleted) {
+        for (const [sid, info] of remotePcMap.entries()) {
+          if (!currentIds.has(sid)) {
+            await gdriveFetchJson(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(info.fileId)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ trashed: true })
+            });
+            trashed++;
+          }
+        }
+      }
+
+      try { localStorage.setItem('pc_last_cloud_sync', new Date().toISOString()); } catch (_) {}
+      return { uploaded, skipped, trashed, total: list.length };
+    },
+
+    async restoreSeriesFromDriveFolder(folderId, remoteFiles, token, opts = {}) {
+      const { mirrorOverwrite = false, onProgress = null } = opts;
+      if (!this.db) await this.loadSeriesList();
+
+      const pcFiles = (remoteFiles || []).filter(f => f.name && f.name.startsWith('pc_series_') && f.name.endsWith('.json'));
+      const localMap = new Map((this.state.seriesList || []).map(s => [String(s.id), s]));
+      const cloudIds = new Set();
+      const pendingDownloads = [];
+      let reused = 0;
+
+      for (const f of pcFiles) {
+        const sid = String((f.appProperties && f.appProperties.seriesId) || f.name.slice(10, -5));
+        const remoteSig = (f.appProperties && f.appProperties.sig) || '';
+        const local = localMap.get(sid);
+        if (local && remoteSig && this.getSeriesSyncSig(local) === remoteSig) {
+          cloudIds.add(sid);
+          reused++;
+        } else {
+          pendingDownloads.push({ f, sid });
+        }
+      }
+
+      let downloaded = 0;
+      for (const task of pendingDownloads) {
+        const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(task.f.id)}?alt=media`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (res.status === 401) {
+          if (typeof gdriveAccessToken !== 'undefined') gdriveAccessToken = '';
+          sessionStorage.removeItem('cheki_gdrive_token');
+          throw new Error('Google 登入授權已逾時，請再按一次重新授權');
+        }
+        if (!res.ok) {
+          throw new Error(`下載小卡圖鑑失敗 (${res.status}): ${task.f.name}`);
+        }
+        const sObj = await res.json();
+        if (sObj?.id && Array.isArray(sObj.slots)) {
+          await this.saveSeries(sObj);
+          cloudIds.add(String(sObj.id));
+          downloaded++;
+          if (onProgress) onProgress(downloaded, pendingDownloads.length, sObj.title || task.sid);
+        }
+      }
+
+      let removed = 0;
+      if (mirrorOverwrite) {
+        const snapshot = [...(this.state.seriesList || [])];
+        for (const loc of snapshot) {
+          if (!cloudIds.has(String(loc.id))) {
+            await this.deleteSeriesById(loc.id);
+            removed++;
+          }
+        }
+      }
+
+      await this.loadSeriesList();
+      if (this.state.mode === 'pc' && document.getElementById('pcDexRoot')) {
+        this.renderDex();
+      }
+      try { localStorage.setItem('pc_last_cloud_sync', new Date().toISOString()); } catch (_) {}
+      return { downloaded, reused, removed, total: cloudIds.size, remoteFileCount: pcFiles.length };
     },
 
     async syncPhotocardsToDrive() {
+      if ((typeof gdriveIsSyncing !== 'undefined' && gdriveIsSyncing) || this._pcDriveSyncing) {
+        if (typeof window.showChekiToast === 'function') window.showChekiToast('⏳ 雲端同步正在進行中，請稍候...');
+        return;
+      }
       if (typeof ensureGoogleDriveToken !== 'function' || typeof findOrCreateBackupFolder !== 'function') {
         return alert('請先確認主程式的 Google Drive 雲端同步模組已載入並設定 Client ID！');
       }
+      const savedCid = typeof getSavedGoogleClientId === 'function' ? getSavedGoogleClientId() : '';
+      if (!savedCid || !savedCid.includes('.apps.googleusercontent.com')) {
+        this.openGoogleAuthSettingsFromPc();
+        if (typeof window.showChekiToast === 'function') window.showChekiToast('🔑 請先貼上並儲存 Google OAuth Client ID！', 3500);
+        return;
+      }
+
+      this._pcDriveSyncing = true;
+      if (typeof gdriveIsSyncing !== 'undefined') gdriveIsSyncing = true;
       try {
         await ensureGoogleDriveToken(false);
-        if (typeof window.showChekiToast === 'function') window.showChekiToast('☁️ 正在上傳小卡圖鑑至 Google Drive...', 3000);
+        this.setPcCloudProgressUI(true, '🔍 正在比對雲端小卡圖鑑差異...', 10);
         const folderId = await findOrCreateBackupFolder(true);
         const remoteFiles = await listAllBackupFilesInFolder(folderId);
-        for (const s of this.state.seriesList) {
-          const fname = `pc_series_${s.id}.json`;
-          const existing = remoteFiles.find(f => f.name === fname);
-          await gdriveUploadMultipart({
-            fileId: existing ? existing.id : null,
-            name: fname,
-            folderId,
-            contentBlob: new Blob([JSON.stringify(s)], { type: 'application/json;charset=utf-8' }),
-            mimeType: 'application/json'
-          });
-        }
-        localStorage.setItem('pc_last_cloud_sync', new Date().toISOString());
+        const cleanDeleted = Boolean(document.getElementById('pcGdriveCleanOrphansCb')?.checked ?? true);
+
+        const stats = await this.syncSeriesWithDriveFolder(folderId, remoteFiles, {
+          cleanDeleted,
+          onProgress: (done, total, title) => {
+            const pct = total > 0 ? 15 + Math.round((done / total) * 80) : 95;
+            this.setPcCloudProgressUI(true, `⬆️ 正在上傳小卡 (${done}/${total})：${title}...`, pct);
+          }
+        });
+
+        try { localStorage.setItem('cheki_last_cloud_pc_count', String(stats.total)); } catch (_) {}
+        if (typeof updateCloudSyncStatusSummary === 'function') updateCloudSyncStatusSummary();
         this.openPcBackupModal();
-        if (typeof window.showChekiToast === 'function') window.showChekiToast(`☁️ 已同步 ${this.state.seriesList.length} 套小卡圖鑑至 Google Drive！`, 3500);
+        this.setPcCloudProgressUI(
+          true,
+          `✅ 小卡增量同步完成！上傳 ${stats.uploaded} 套 · 跳過 ${stats.skipped} 套${stats.trashed ? ` · 清理 ${stats.trashed} 套舊檔` : ''}`,
+          100
+        );
+        if (typeof window.showChekiToast === 'function') {
+          window.showChekiToast(`☁️ 小卡雲端同步完成！上傳 ${stats.uploaded} 套，極速跳過 ${stats.skipped} 套 ✨`, 3800);
+        }
       } catch (err) {
+        this.setPcCloudProgressUI(false);
         alert('❌ 雲端同步失敗：' + (err.message || err));
+      } finally {
+        this._pcDriveSyncing = false;
+        if (typeof gdriveIsSyncing !== 'undefined') gdriveIsSyncing = false;
       }
     },
 
     async restorePhotocardsFromDrive() {
+      if ((typeof gdriveIsSyncing !== 'undefined' && gdriveIsSyncing) || this._pcDriveSyncing) {
+        if (typeof window.showChekiToast === 'function') window.showChekiToast('⏳ 雲端同步正在進行中，請稍候...');
+        return;
+      }
       if (typeof ensureGoogleDriveToken !== 'function' || typeof findOrCreateBackupFolder !== 'function') {
         return alert('請先確認主程式的 Google Drive 雲端同步模組已載入！');
       }
+      const savedCid = typeof getSavedGoogleClientId === 'function' ? getSavedGoogleClientId() : '';
+      if (!savedCid || !savedCid.includes('.apps.googleusercontent.com')) {
+        this.openGoogleAuthSettingsFromPc();
+        if (typeof window.showChekiToast === 'function') window.showChekiToast('🔑 請先貼上並儲存 Google OAuth Client ID！', 3500);
+        return;
+      }
+
+      const mirrorOverwrite = Boolean(document.getElementById('pcGdriveMirrorRestoreCb')?.checked);
+      const confirmMsg = mirrorOverwrite
+        ? '確定要以「完整鏡像覆蓋模式」從 Google Drive 還原小卡圖鑑嗎？\n（本機將會完全跟足雲端清單，雲端沒有的本機系列會被移除）'
+        : '確定要從 Google Drive 執行小卡圖鑑「智能增量還原」嗎？\n（本機已有的相同版本系列將極速略過，無需重複下載！）';
+      if (!confirm(confirmMsg)) return;
+
+      this._pcDriveSyncing = true;
+      if (typeof gdriveIsSyncing !== 'undefined') gdriveIsSyncing = true;
       try {
         const token = await ensureGoogleDriveToken(false);
+        this.setPcCloudProgressUI(true, '🔍 正在掃描雲端小卡圖鑑檔案...', 10);
         const folderId = await findOrCreateBackupFolder(false);
         if (!folderId) throw new Error('Google Drive 中找不到備份資料夾');
         const remoteFiles = await listAllBackupFilesInFolder(folderId);
-        const pcFiles = remoteFiles.filter(f => f.name.startsWith('pc_series_') && f.name.endsWith('.json'));
-        if (pcFiles.length === 0) throw new Error('雲端尚未有小卡圖鑑備份檔');
-
-        let count = 0;
-        for (const f of pcFiles) {
-          const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}?alt=media`, {
-            headers: { 'Authorization': `Bearer ${token}` }
-          });
-          if (res.ok) {
-            const sObj = await res.json();
-            if (sObj?.id && Array.isArray(sObj.slots)) { await this.saveSeries(sObj); count++; }
-          }
+        const hasRemotePc = remoteFiles.some(f => f.name && f.name.startsWith('pc_series_') && f.name.endsWith('.json'));
+        if (!hasRemotePc && !mirrorOverwrite) {
+          throw new Error('雲端尚未有小卡圖鑑備份檔');
         }
-        await this.loadSeriesList();
+
+        const stats = await this.restoreSeriesFromDriveFolder(folderId, remoteFiles, token, {
+          mirrorOverwrite,
+          onProgress: (done, total, title) => {
+            const pct = total > 0 ? 15 + Math.round((done / total) * 80) : 95;
+            this.setPcCloudProgressUI(true, `⬇️ 正在下載小卡 (${done}/${total})：${title}...`, pct);
+          }
+        });
+
+        try { localStorage.setItem('cheki_last_cloud_pc_count', String(this.state.seriesList.length)); } catch (_) {}
+        if (typeof updateCloudSyncStatusSummary === 'function') updateCloudSyncStatusSummary();
         this.renderDex();
+        this.setPcCloudProgressUI(false);
         document.getElementById('pcBackupModal')?.classList.add('hidden');
-        alert(`✅ 成功從 Google Drive 還原 ${count} 套小卡圖鑑！`);
+        alert(`✅ 成功從 Google Drive 同步 ${stats.total} 套小卡圖鑑（新下載 ${stats.downloaded} 套 · 免下載重用 ${stats.reused} 套${stats.removed ? ` · 鏡像移除 ${stats.removed} 套` : ''}）！`);
       } catch (err) {
+        this.setPcCloudProgressUI(false);
         alert('❌ 雲端還原失敗：' + (err.message || err));
+      } finally {
+        this._pcDriveSyncing = false;
+        if (typeof gdriveIsSyncing !== 'undefined') gdriveIsSyncing = false;
       }
     }
   });

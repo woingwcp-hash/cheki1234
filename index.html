@@ -3604,6 +3604,26 @@ function scatterDeskCards() {
           if (typeof saveCheerDataToDB === 'function') saveCheerDataToDB();
           if (typeof updateCountdownDisplays === 'function') updateCountdownDisplays();
 
+          const incomingLegacyBudget = (parsed.oshiBudgetState && typeof parsed.oshiBudgetState === 'object')
+            ? parsed.oshiBudgetState
+            : (parsed.userOshiProfile && parsed.userOshiProfile.oshiLedger ? parsed.userOshiProfile.oshiLedger : null);
+          if (incomingLegacyBudget && typeof window.restoreOshiBudgetFromPayload === 'function') {
+            await window.restoreOshiBudgetFromPayload(incomingLegacyBudget, false);
+          }
+
+          let legacyPcCount = 0;
+          const legacyPcList = Array.isArray(parsed.photocardSeries)
+            ? parsed.photocardSeries
+            : (Array.isArray(parsed.seriesList) ? parsed.seriesList : []);
+          if (legacyPcList.length > 0 && window.PCApp && typeof window.PCApp.saveSeries === 'function') {
+            for (const s of legacyPcList) {
+              if (s && s.id && Array.isArray(s.slots)) {
+                await window.PCApp.saveSeries(s);
+                legacyPcCount++;
+              }
+            }
+          }
+
           for (const alb of importedAlbums) {
             if (alb && !albums.includes(alb)) albums.push(alb);
           }
@@ -3660,9 +3680,13 @@ function scatterDeskCards() {
           await saveAlbumsToDB();
           await loadDataFromDB();
           if (typeof syncFastCacheToLocalStorage === 'function') syncFastCacheToLocalStorage();
+          if (legacyPcCount > 0 && window.PCApp && typeof window.PCApp.loadSeriesList === 'function') {
+            await window.PCApp.loadSeriesList();
+            if (window.PCApp.state.mode === 'pc' && document.getElementById('pcDexRoot')) window.PCApp.renderDex();
+          }
           closeBackupModal();
           e.target.value = '';
-          alert(`✅ 成功匯入還原 ${count} 張拍立得（含所有類型標籤、相簿與設定）！`);
+          alert(`✅ 成功匯入還原 ${count} 張拍立得${legacyPcCount > 0 ? ` · ${legacyPcCount} 套小卡圖鑑` : ''}（含所有類型標籤、相簿與設定）！`);
         } catch (err) {
           alert('❌ 備份檔案格式不正確，請確認選取的是 .json 備份檔！');
         }
@@ -9418,6 +9442,15 @@ function switchCheerModalTab(mode) {
           chunks.push(JSON.stringify(typeof cheerTopics !== 'undefined' ? cheerTopics : []));
           chunks.push(',"chekiSets":');
           chunks.push(JSON.stringify(typeof chekiSets !== 'undefined' ? chekiSets : []));
+          chunks.push(',"oshiBudgetState":');
+          chunks.push(JSON.stringify(typeof oshiBudgetState !== 'undefined' ? oshiBudgetState : null));
+          const fallbackPcList = (window.PCApp && Array.isArray(window.PCApp.state?.seriesList)) ? window.PCApp.state.seriesList : [];
+          chunks.push(',"photocardSeries":[');
+          for (let i = 0; i < fallbackPcList.length; i++) {
+            if (i > 0) chunks.push(',');
+            chunks.push(JSON.stringify(fallbackPcList[i]));
+          }
+          chunks.push(']');
           chunks.push(',"exportedAt":');
           chunks.push(JSON.stringify(new Date().toISOString()));
           chunks.push('}');
@@ -10043,6 +10076,7 @@ function switchCheerModalTab(mode) {
       const colorVal = (document.getElementById('profileDefaultColorInput')?.value || '#60A5FA').toUpperCase();
 
       userOshiProfile = {
+        ...(userOshiProfile || {}),
         defaultOshi: oshiVal,
         nickname: nickVal,
         defaultBackColor: colorVal
@@ -10068,6 +10102,7 @@ function switchCheerModalTab(mode) {
       box.className = 'bg-white w-full max-w-md rounded-3xl neo-box p-4 space-y-3 max-h-[90vh] overflow-y-auto';
 
       const isStorage = currentBackupTab === 'storage';
+      const pcSeriesCnt = (window.PCApp && Array.isArray(window.PCApp.state?.seriesList)) ? window.PCApp.state.seriesList.length : 0;
 
       box.innerHTML = `
         <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
@@ -10096,7 +10131,7 @@ function switchCheerModalTab(mode) {
           <div class="space-y-3">
             <div class="rounded-2xl border-2 border-cheki-dark bg-sky-50/70 p-3 space-y-2">
               <div class="flex items-center justify-between gap-1">
-                <span class="text-xs font-black text-zinc-800">🛡️ 本機儲存狀態（共 <strong class="text-cheki-accent">${cards.length}</strong> 張）</span>
+                <span class="text-xs font-black text-zinc-800">🛡️ 本機儲存狀態（拍立得 <strong class="text-cheki-accent">${cards.length}</strong> 張 · 小卡 <strong class="text-indigo-600">${pcSeriesCnt}</strong> 套）</span>
                 <span id="storagePersistBadge" onclick="requestPersistentStorageLock(true)" class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-400 text-[10px] font-black cursor-pointer">
                   檢查中...
                 </span>
@@ -10111,6 +10146,8 @@ function switchCheerModalTab(mode) {
                 </div>
               </div>
 
+              <p class="text-[10.5px] font-black text-zinc-600 bg-white/80 rounded-xl px-2.5 py-1.5 border border-sky-200">📋 備份涵蓋：📸 相片 ${cards.length} 張 · 🃏 小卡 ${pcSeriesCnt} 套 · 💰 帳本紀錄 ${(typeof oshiBudgetState !== 'undefined' && Array.isArray(oshiBudgetState.extraExpenses)) ? oshiBudgetState.extraExpenses.length : 0} 筆 · 📁 相簿 ${(albums || []).length} 個</p>
+
               <p id="lastBackupStatusText" class="text-[11px] font-black pt-0.5"></p>
 
               <button type="button" id="cleanRedundantCacheBtn" onclick="cleanRedundantPhotoCaches()" class="hidden w-full py-2 px-2.5 rounded-xl bg-amber-200 hover:bg-amber-300 border-2 border-cheki-dark text-[11px] font-black text-zinc-900 active:scale-95 transition">
@@ -10120,7 +10157,7 @@ function switchCheerModalTab(mode) {
 
             <div class="space-y-2">
               <button type="button" onclick="exportAllData()" class="w-full py-3 rounded-2xl bg-emerald-300 neo-btn font-black text-xs text-zinc-900 flex items-center justify-center gap-1.5">
-                ⬇️ 匯出完整備份檔 (.json)
+                ⬇️ 匯出完整備份檔 (.json · 含拍立得 / 小卡 / 帳本)
               </button>
               <label class="block w-full py-3 rounded-2xl bg-amber-200 neo-btn font-black text-xs text-zinc-900 text-center cursor-pointer">
                 ⬆️ 選取備份檔匯入還原 (.json)
@@ -12064,6 +12101,13 @@ function switchCheerModalTab(mode) {
         deskFlipped: Boolean(raw.deskFlipped),
         chekiTags: rawTags
       };
+      if (typeof raw.priceAmount === 'number' && !Number.isNaN(raw.priceAmount) && raw.priceAmount >= 0) {
+        normalized.priceAmount = raw.priceAmount;
+        normalized.priceCurrency = raw.priceCurrency === 'HKD' ? 'HKD' : 'JPY';
+      } else {
+        delete normalized.priceAmount;
+        delete normalized.priceCurrency;
+      }
       delete normalized.uncroppedImage;
       delete normalized.preRemasterOriginal;
 
@@ -12144,15 +12188,17 @@ function switchCheerModalTab(mode) {
       let topKeyBuf = '';
       let activeTopKey = '';
 
-      let inCardsArray = false;
-      let cardsArrayDepth = 0;
-      let inSingleCard = false;
+      let inStreamedArray = false;
+      let streamedArrayKind = ''; // '' | 'cards' | 'pcSeries'
+      let streamedArrayDepth = 0;
+      let inSingleItem = false;
 
       const metaParts = [];
-      let cardParts = [];
+      let itemParts = [];
       let pendingBatch = [];
       const discoveredAlbums = new Set();
       let importedCount = 0;
+      let importedPcSeriesCount = 0;
 
       try {
         let offset = 0;
@@ -12163,8 +12209,8 @@ function switchCheerModalTab(mode) {
           const chunkStr = decoder.decode(sliceBuf, { stream: !isEOF });
           const len = chunkStr.length;
 
-          let metaCopyStart = (started && rootType === 'object' && !inCardsArray) ? 0 : -1;
-          let cardCopyStart = inSingleCard ? 0 : -1;
+          let metaCopyStart = (started && rootType === 'object' && !inStreamedArray) ? 0 : -1;
+          let itemCopyStart = inSingleItem ? 0 : -1;
 
           for (let i = 0; i < len; i++) {
             const code = chunkStr.charCodeAt(i);
@@ -12205,8 +12251,9 @@ function switchCheerModalTab(mode) {
                 started = true;
                 rootType = 'array';
                 depth = 1;
-                inCardsArray = true;
-                cardsArrayDepth = 1;
+                inStreamedArray = true;
+                streamedArrayKind = 'cards';
+                streamedArrayDepth = 1;
                 continue;
               }
               throw new Error(`檔案開頭並非有效 JSON 格式（首字元：${chunkStr.slice(i, i + 12)}）`);
@@ -12214,14 +12261,14 @@ function switchCheerModalTab(mode) {
 
             if (code === 34) { // '"'
               inString = true;
-              if (rootType === 'object' && !inCardsArray && depth === 1 && expectingTopKey) {
+              if (rootType === 'object' && !inStreamedArray && depth === 1 && expectingTopKey) {
                 capturingTopKey = true;
                 topKeyBuf = '';
               }
               continue;
             }
 
-            if (rootType === 'object' && !inCardsArray && depth === 1) {
+            if (rootType === 'object' && !inStreamedArray && depth === 1) {
               if (code === 58) { // ':'
                 expectingTopKey = false;
                 activeTopKey = topKeyBuf;
@@ -12236,22 +12283,24 @@ function switchCheerModalTab(mode) {
 
             // 開括號 '{' 或 '['
             if (code === 123 || code === 91) {
-              if (rootType === 'object' && !inCardsArray && depth === 1 && code === 91 &&
-                  (activeTopKey === 'cards' || activeTopKey === 'chekis')) {
+              if (rootType === 'object' && !inStreamedArray && depth === 1 && code === 91 &&
+                  (activeTopKey === 'cards' || activeTopKey === 'chekis' ||
+                   activeTopKey === 'photocardSeries' || activeTopKey === 'seriesList')) {
                 if (metaCopyStart !== -1) {
                   metaParts.push(chunkStr.slice(metaCopyStart, i + 1));
                   metaCopyStart = -1;
                 }
-                inCardsArray = true;
-                cardsArrayDepth = 2;
+                inStreamedArray = true;
+                streamedArrayKind = (activeTopKey === 'photocardSeries' || activeTopKey === 'seriesList') ? 'pcSeries' : 'cards';
+                streamedArrayDepth = 2;
                 depth = 2;
                 continue;
               }
 
-              if (inCardsArray && !inSingleCard && depth === cardsArrayDepth && code === 123) {
-                inSingleCard = true;
-                cardParts = [];
-                cardCopyStart = i;
+              if (inStreamedArray && !inSingleItem && depth === streamedArrayDepth && code === 123) {
+                inSingleItem = true;
+                itemParts = [];
+                itemCopyStart = i;
                 depth++;
                 continue;
               }
@@ -12262,41 +12311,55 @@ function switchCheerModalTab(mode) {
 
             // 閉括號 '}' 或 ']'
             if (code === 125 || code === 93) {
-              if (inSingleCard) {
+              if (inSingleItem) {
                 depth--;
-                if (depth === cardsArrayDepth && code === 125) {
-                  if (cardCopyStart !== -1) {
-                    cardParts.push(chunkStr.slice(cardCopyStart, i + 1));
+                if (depth === streamedArrayDepth && code === 125) {
+                  if (itemCopyStart !== -1) {
+                    itemParts.push(chunkStr.slice(itemCopyStart, i + 1));
                   }
-                  const singleJson = cardParts.join('');
-                  inSingleCard = false;
-                  cardParts = [];
-                  cardCopyStart = -1;
+                  const singleJson = itemParts.join('');
+                  inSingleItem = false;
+                  itemParts = [];
+                  itemCopyStart = -1;
 
-                  try {
-                    const rawCard = JSON.parse(singleJson);
-                    const norm = normalizeStreamedCard(rawCard, importedCount);
-                    if (norm) {
-                      (norm.albums || []).forEach(a => { if (a) discoveredAlbums.add(a); });
-                      pendingBatch.push(norm);
-                      importedCount++;
+                  if (streamedArrayKind === 'pcSeries') {
+                    try {
+                      const rawSeries = JSON.parse(singleJson);
+                      if (rawSeries && rawSeries.id && Array.isArray(rawSeries.slots) &&
+                          window.PCApp && typeof window.PCApp.saveSeries === 'function') {
+                        await window.PCApp.saveSeries(rawSeries);
+                        importedPcSeriesCount++;
+                        const pct = Math.min(92, Math.round((offset / file.size) * 90));
+                        updateLocalImportProgressUI(true, `⏳ 已串流匯入 ${importedCount} 張拍立得 · ${importedPcSeriesCount} 套小卡 (${pct}%)...`, pct);
+                      }
+                    } catch (_) {}
+                  } else {
+                    try {
+                      const rawCard = JSON.parse(singleJson);
+                      const norm = normalizeStreamedCard(rawCard, importedCount);
+                      if (norm) {
+                        (norm.albums || []).forEach(a => { if (a) discoveredAlbums.add(a); });
+                        pendingBatch.push(norm);
+                        importedCount++;
+                      }
+                    } catch (_) {}
+
+                    // 每滿 20 張即批次寫入 IndexedDB 並釋放記憶體
+                    if (pendingBatch.length >= 20) {
+                      await window.saveCardsBatchToDB(pendingBatch);
+                      pendingBatch = [];
+                      const pct = Math.min(92, Math.round((offset / file.size) * 90));
+                      updateLocalImportProgressUI(true, `⏳ 已串流匯入 ${importedCount} 張拍立得 (${pct}%)...`, pct);
                     }
-                  } catch (_) {}
-
-                  // 每滿 20 張即批次寫入 IndexedDB 並釋放記憶體
-                  if (pendingBatch.length >= 20) {
-                    await window.saveCardsBatchToDB(pendingBatch);
-                    pendingBatch = [];
-                    const pct = Math.min(92, Math.round((offset / file.size) * 90));
-                    updateLocalImportProgressUI(true, `⏳ 已串流匯入 ${importedCount} 張拍立得 (${pct}%)...`, pct);
                   }
                 }
                 continue;
               }
 
-              if (inCardsArray && depth === cardsArrayDepth && code === 93) {
+              if (inStreamedArray && depth === streamedArrayDepth && code === 93) {
                 depth--;
-                inCardsArray = false;
+                inStreamedArray = false;
+                streamedArrayKind = '';
                 if (rootType === 'object') {
                   metaCopyStart = i;
                 }
@@ -12308,15 +12371,15 @@ function switchCheerModalTab(mode) {
             }
           }
 
-          if (inSingleCard && cardCopyStart !== -1) {
-            cardParts.push(chunkStr.slice(cardCopyStart));
+          if (inSingleItem && itemCopyStart !== -1) {
+            itemParts.push(chunkStr.slice(itemCopyStart));
           }
-          if (started && rootType === 'object' && !inCardsArray && metaCopyStart !== -1) {
+          if (started && rootType === 'object' && !inStreamedArray && metaCopyStart !== -1) {
             metaParts.push(chunkStr.slice(metaCopyStart));
           }
 
           const pct = Math.min(92, Math.round((offset / file.size) * 90));
-          updateLocalImportProgressUI(true, `⏳ 正在解析備份區塊：已讀取 ${importedCount} 張 (${pct}%)...`, pct);
+          updateLocalImportProgressUI(true, `⏳ 正在解析備份區塊：已讀取 ${importedCount} 張 · ${importedPcSeriesCount} 套小卡 (${pct}%)...`, pct);
         }
 
         // 寫入最後一批剩餘相片
@@ -12336,14 +12399,14 @@ function switchCheerModalTab(mode) {
         }
 
         // 若誤選咗 Google Drive 雲端索引檔 (cheki_manifest.json)，給予明確提示
-        if (importedCount === 0 && Array.isArray(parsedMeta.cardsMeta)) {
+        if (importedCount === 0 && importedPcSeriesCount === 0 && Array.isArray(parsedMeta.cardsMeta)) {
           updateLocalImportProgressUI(false);
           alert('⚠️ 你選取的是 Google Drive 雲端索引檔 (cheki_manifest.json)，內含索引而不含相片本體。\n\n請改按上方藍色「☁️ Google Drive 雲端增量備份 ➔ 增量還原」按鈕來同步相片！');
           if (inputEl) inputEl.value = '';
           return;
         }
 
-        updateLocalImportProgressUI(true, '📝 正在同步相簿、標籤、桌布與應援設定...', 96);
+        updateLocalImportProgressUI(true, '📝 正在同步相簿、標籤、桌布、帳本與應援設定...', 96);
 
         // 安全原地更新各個設定物件（避免對 const 變數直接重新賦值報錯）
         try {
@@ -12403,17 +12466,38 @@ function switchCheerModalTab(mode) {
           }
         } catch (_) {}
 
+        try {
+          const incomingBudget = (parsedMeta.oshiBudgetState && typeof parsedMeta.oshiBudgetState === 'object')
+            ? parsedMeta.oshiBudgetState
+            : (parsedMeta.userOshiProfile && parsedMeta.userOshiProfile.oshiLedger ? parsedMeta.userOshiProfile.oshiLedger : null);
+          if (incomingBudget && typeof window.restoreOshiBudgetFromPayload === 'function') {
+            await window.restoreOshiBudgetFromPayload(incomingBudget, false);
+          }
+        } catch (_) {}
+
         await loadDataFromDB();
         if (typeof syncFastCacheToLocalStorage === 'function') syncFastCacheToLocalStorage();
 
-        updateLocalImportProgressUI(true, `✅ 成功還原 ${importedCount} 張拍立得！`, 100);
+        if (importedPcSeriesCount > 0 && window.PCApp && typeof window.PCApp.loadSeriesList === 'function') {
+          await window.PCApp.loadSeriesList();
+          if (window.PCApp.state.mode === 'pc' && document.getElementById('pcDexRoot')) {
+            window.PCApp.renderDex();
+          }
+        }
+
+        const summaryParts = [];
+        if (importedCount > 0 || importedPcSeriesCount === 0) summaryParts.push(`${importedCount} 張拍立得`);
+        if (importedPcSeriesCount > 0) summaryParts.push(`${importedPcSeriesCount} 套小卡圖鑑`);
+        const summaryStr = summaryParts.join(' · ');
+
+        updateLocalImportProgressUI(true, `✅ 成功還原 ${summaryStr}！`, 100);
         setTimeout(() => {
           updateLocalImportProgressUI(false);
           closeBackupModal();
         }, 500);
 
         if (inputEl) inputEl.value = '';
-        alert(`✅ 成功分段還原 ${importedCount} 張拍立得（含相簿、標籤、行程與設定）！`);
+        alert(`✅ 成功分段還原 ${summaryStr}（含相簿、帳本、標籤、行程與設定）！`);
       } catch (err) {
         if (pendingBatch.length > 0) {
           try { await window.saveCardsBatchToDB(pendingBatch); } catch (_) {}
@@ -13135,6 +13219,7 @@ function switchCheerModalTab(mode) {
     // =========================================================================
     const GDRIVE_FOLDER_NAME = 'ChekiPocket_Cloud_Backup';
     const GDRIVE_MANIFEST_NAME = 'cheki_manifest.json';
+    const GDRIVE_DESK_BG_NAME = 'cheki_desk_bg.jpg';
     const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
     let gdriveAccessToken = sessionStorage.getItem('cheki_gdrive_token') || '';
@@ -13142,8 +13227,37 @@ function switchCheerModalTab(mode) {
     let gdriveIsSyncing = false;
     let gisScriptLoadingPromise = null;
 
+    function sanitizeGoogleClientId(raw) {
+      const cleaned = String(raw || '').replace(/[\u200B-\u200D\uFEFF\s"'`<>]/g, '');
+      const m = cleaned.match(/(\d+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com)/i);
+      return m ? m[1] : '';
+    }
+
     function getSavedGoogleClientId() {
-      return (localStorage.getItem('cheki_google_client_id') || '').trim();
+      return sanitizeGoogleClientId(localStorage.getItem('cheki_google_client_id'));
+    }
+
+    function getSavedGoogleLoginHint() {
+      return (localStorage.getItem('cheki_google_login_hint') || '').trim().toLowerCase();
+    }
+
+    async function fetchAndSaveGoogleDriveUserEmail(token) {
+      if (!token) return;
+      const res = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const email = (data?.user?.emailAddress || '').trim().toLowerCase();
+      if (email && email.includes('@')) {
+        try {
+          localStorage.setItem('cheki_google_login_hint', email);
+          sessionStorage.setItem('cheki_gdrive_email', email);
+        } catch (_) {}
+        const hintInp = document.getElementById('gdriveLoginHintInput');
+        if (hintInp && !hintInp.value.trim()) hintInp.value = email;
+        updateCloudModalAuthBadge();
+      }
     }
 
     // 計算相片內容快速指紋（FNV-1a 抽樣雜湊 + 長度），偵測裁切、漂白或換圖變動
@@ -13203,20 +13317,42 @@ function switchCheerModalTab(mode) {
       return gisScriptLoadingPromise;
     }
 
-    // 取得有效 Access Token（若未過期直接沿用，否則彈出 Google 授權視窗）
-    async function ensureGoogleDriveToken(forceConsent = false) {
+    // 取得有效 Access Token（未綁定帳號時強制顯示 Google 帳號選擇器 select_account，避免自動跳去錯 AC）
+    async function ensureGoogleDriveToken(forceOpts = false) {
+      const isObj = Boolean(forceOpts && typeof forceOpts === 'object');
+      const forceConsent = isObj ? Boolean(forceOpts.forceConsent) : Boolean(forceOpts);
+      const forceAccountSelect = isObj ? Boolean(forceOpts.forceAccountSelect) : Boolean(forceOpts);
+
       const clientId = getSavedGoogleClientId();
-      if (!clientId || !clientId.includes('.apps.googleusercontent.com')) {
+      if (!clientId) {
+        if (document.getElementById('cloudSyncModal')?.classList.contains('hidden') && typeof window.openCloudSyncModal === 'function') {
+          window.openCloudSyncModal();
+        }
         const cfgBox = document.getElementById('gdriveClientConfigBox');
         if (cfgBox) cfgBox.classList.remove('hidden');
-        throw new Error('請先展開下方設定框，貼上你的 Google OAuth Client ID！');
+        throw new Error('請先在下方設定框貼上完整的「網頁應用程式 (Web application)」Google OAuth Client ID！');
       }
 
-      if (!forceConsent && gdriveAccessToken && Date.now() < gdriveTokenExp - 240000) {
+      if (!forceConsent && !forceAccountSelect && gdriveAccessToken && Date.now() < gdriveTokenExp - 240000) {
         return gdriveAccessToken;
       }
 
-      await loadGoogleGisSdk();
+      if (forceConsent || forceAccountSelect) {
+        gdriveAccessToken = '';
+        gdriveTokenExp = 0;
+        sessionStorage.removeItem('cheki_gdrive_token');
+        sessionStorage.removeItem('cheki_gdrive_exp');
+      }
+
+      const manualHint = (document.getElementById('gdriveLoginHintInput')?.value || '').trim().toLowerCase();
+      if (manualHint && manualHint.includes('@') && !forceAccountSelect) {
+        try { localStorage.setItem('cheki_google_login_hint', manualHint); } catch (_) {}
+      }
+      const savedHint = forceAccountSelect ? '' : ((manualHint && manualHint.includes('@')) ? manualHint : getSavedGoogleLoginHint());
+
+      if (!(window.google && window.google.accounts && window.google.accounts.oauth2)) {
+        await loadGoogleGisSdk();
+      }
 
       return new Promise((resolve, reject) => {
         try {
@@ -13225,7 +13361,7 @@ function switchCheerModalTab(mode) {
             scope: GDRIVE_SCOPE,
             callback: (resp) => {
               if (resp.error) {
-                reject(new Error(`Google 授權失敗 (${resp.error})，請確認已將你的 Gmail 加入測試使用者及授權網址來源`));
+                reject(new Error(`Google 授權失敗 (${resp.error})，請確認已將你選擇的 Gmail 加入測試使用者及授權網址來源`));
                 return;
               }
               gdriveAccessToken = resp.access_token;
@@ -13235,18 +13371,67 @@ function switchCheerModalTab(mode) {
                 sessionStorage.setItem('cheki_gdrive_exp', String(gdriveTokenExp));
               } catch (_) {}
               updateCloudModalAuthBadge();
+              fetchAndSaveGoogleDriveUserEmail(gdriveAccessToken).catch(() => {});
               resolve(gdriveAccessToken);
             },
             error_callback: (err) => {
               reject(new Error(`授權視窗中斷 (${err?.type || '未知原因'})，請確認瀏覽器未封鎖彈出視窗`));
             }
           });
-          tokenClient.requestAccessToken({ prompt: forceConsent ? 'consent' : '' });
+          const reqOpts = forceConsent
+            ? { prompt: 'select_account consent', ...(savedHint ? { hint: savedHint } : {}) }
+            : ((forceAccountSelect || !savedHint)
+              ? { prompt: 'select_account' }
+              : { hint: savedHint, prompt: '' });
+          tokenClient.requestAccessToken(reqOpts);
         } catch (e) {
           reject(e);
         }
       });
     }
+
+    window.switchGoogleDriveAccount = async function() {
+      gdriveAccessToken = '';
+      gdriveTokenExp = 0;
+      sessionStorage.removeItem('cheki_gdrive_token');
+      sessionStorage.removeItem('cheki_gdrive_exp');
+      sessionStorage.removeItem('cheki_gdrive_email');
+      localStorage.removeItem('cheki_google_login_hint');
+      const hintInp = document.getElementById('gdriveLoginHintInput');
+      if (hintInp) hintInp.value = '';
+      updateCloudModalAuthBadge();
+      if (!getSavedGoogleClientId()) {
+        document.getElementById('pcBackupModal')?.classList.add('hidden');
+        if (typeof window.openCloudSyncModal === 'function') window.openCloudSyncModal();
+      }
+      try {
+        await ensureGoogleDriveToken({ forceAccountSelect: true });
+        if (typeof window.showChekiToast === 'function') {
+          window.showChekiToast('✅ 已切換並授權 Google Drive 帳號！');
+        }
+      } catch (e) {
+        alert(e.message || String(e));
+      }
+    };
+
+    window.clearSavedGoogleClientId = function() {
+      localStorage.removeItem('cheki_google_client_id');
+      localStorage.removeItem('cheki_google_login_hint');
+      sessionStorage.removeItem('cheki_gdrive_token');
+      sessionStorage.removeItem('cheki_gdrive_exp');
+      sessionStorage.removeItem('cheki_gdrive_email');
+      gdriveAccessToken = '';
+      gdriveTokenExp = 0;
+      const cidInp = document.getElementById('gdriveClientIdInput');
+      if (cidInp) cidInp.value = '';
+      const hintInp = document.getElementById('gdriveLoginHintInput');
+      if (hintInp) hintInp.value = '';
+      document.getElementById('gdriveClientConfigBox')?.classList.remove('hidden');
+      updateCloudModalAuthBadge();
+      if (typeof window.showChekiToast === 'function') {
+        window.showChekiToast('🗑️ 已清除舊 Client ID 與帳號綁定，請重新貼上正確的網頁版 Client ID', 3800);
+      }
+    };
 
     // Google Drive API 通用請求封裝
     async function gdriveFetchJson(url, options = {}) {
@@ -13366,11 +13551,14 @@ function switchCheerModalTab(mode) {
         const remoteFiles = await listAllBackupFilesInFolder(folderId);
 
         let manifestFile = null;
+        let remoteDeskBgFile = null;
         const remotePhotoMap = new Map(); // cardId -> { fileId, sig }
 
         remoteFiles.forEach(f => {
           if (f.name === GDRIVE_MANIFEST_NAME) {
             manifestFile = f;
+          } else if (f.name === GDRIVE_DESK_BG_NAME) {
+            remoteDeskBgFile = f;
           } else if (f.name.startsWith('cheki_') && f.name.endsWith('.jpg')) {
             const idFromName = f.name.slice(6, -4);
             const cid = (f.appProperties && f.appProperties.cardId) || idFromName;
@@ -13442,8 +13630,54 @@ function switchCheerModalTab(mode) {
           }
         }
 
-        // 建立輕量級 cheki_manifest.json（不含龐大 Base64 相片字串，秒速同步所有筆記、標籤與設定）
-        setCloudProgressUI(true, '📝 正在更新雲端索引檔 (筆記 / 相簿 / 標籤 / 行程)...', 94);
+        // 將自訂桌布背景圖抽離 manifest，改以獨立圖檔進行增量上傳
+        const slimDeskBgConfig = { ...(deskBgConfig || {}) };
+        let deskBgMeta = null;
+        if (typeof slimDeskBgConfig.customImage === 'string' && slimDeskBgConfig.customImage.startsWith('data:image')) {
+          const bgSig = getCloudCardImageSig(slimDeskBgConfig.customImage);
+          const remoteBgSig = (remoteDeskBgFile?.appProperties && remoteDeskBgFile.appProperties.sig) || '';
+          let bgFileId = remoteDeskBgFile ? remoteDeskBgFile.id : null;
+          if (!remoteDeskBgFile || remoteBgSig !== bgSig) {
+            setCloudProgressUI(true, '🖼️ 正在增量上傳自訂桌布背景圖...', 91);
+            const bgBlob = dataUrlToBinaryBlob(slimDeskBgConfig.customImage);
+            const uploadedBg = await gdriveUploadMultipart({
+              fileId: bgFileId,
+              name: GDRIVE_DESK_BG_NAME,
+              folderId,
+              contentBlob: bgBlob,
+              mimeType: bgBlob.type || 'image/jpeg',
+              appProperties: { kind: 'desk_bg', sig: bgSig }
+            });
+            bgFileId = uploadedBg.id;
+          }
+          deskBgMeta = { fileId: bgFileId, sig: bgSig };
+          delete slimDeskBgConfig.customImage;
+        } else if (cleanDeleted && remoteDeskBgFile) {
+          await gdriveFetchJson(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(remoteDeskBgFile.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ trashed: true })
+          });
+        }
+
+        // 同步備份小卡圖鑑 (Photocard Dex)
+        let pcSyncStats = { uploaded: 0, skipped: 0, trashed: 0, total: 0 };
+        if (window.PCApp && typeof window.PCApp.syncSeriesWithDriveFolder === 'function') {
+          setCloudProgressUI(true, '🃏 正在比對與增量同步小卡圖鑑...', 92);
+          pcSyncStats = await window.PCApp.syncSeriesWithDriveFolder(folderId, remoteFiles, {
+            cleanDeleted,
+            onProgress: (done, total, title) => {
+              const pct = total > 0 ? 92 + Math.round((done / total) * 2) : 94;
+              setCloudProgressUI(true, `🃏 正在增量同步小卡圖鑑 (${done}/${total})：${title}...`, pct);
+            }
+          });
+        }
+
+        // 建立輕量級 cheki_manifest.json（不含龐大 Base64 相片字串，秒速同步所有筆記、標籤、帳本與行程）
+        setCloudProgressUI(true, '📝 正在更新雲端索引檔 (筆記 / 相簿 / 標籤 / 帳本 / 行程)...', 95);
+        if (typeof saveOshiBudgetState === 'function') {
+          await saveOshiBudgetState();
+        }
 
         const cardsMeta = cards.map(c => {
           const cid = String(c.id);
@@ -13472,23 +13706,28 @@ function switchCheerModalTab(mode) {
             chekiTags: c.chekiTags,
             isRemastered: c.isRemastered,
             remasterMode: c.remasterMode,
+            priceAmount: (typeof c.priceAmount === 'number' && !Number.isNaN(c.priceAmount)) ? c.priceAmount : null,
+            priceCurrency: (typeof c.priceAmount === 'number' && !Number.isNaN(c.priceAmount)) ? (c.priceCurrency || 'JPY') : null,
             imageSig: pInfo.sig || getCloudCardImageSig(c.image),
             driveFileId: pInfo.fileId || ''
           };
         });
 
         const manifestData = {
-          version: 2,
+          version: 4,
           syncedAt: new Date().toISOString(),
           totalCards: cards.length,
+          totalPhotocardSeries: pcSyncStats.total,
           cardsMeta,
           albums: albums || [],
-          deskBgConfig: deskBgConfig || {},
+          deskBgConfig: slimDeskBgConfig,
+          deskBgMeta,
           customChekiTags: typeof customChekiTags !== 'undefined' ? customChekiTags : [],
           cheerEvents: typeof cheerEvents !== 'undefined' ? cheerEvents : [],
           cheerTopics: typeof cheerTopics !== 'undefined' ? cheerTopics : [],
           chekiSets: typeof chekiSets !== 'undefined' ? chekiSets : [],
-          userOshiProfile: typeof userOshiProfile !== 'undefined' ? userOshiProfile : null
+          userOshiProfile: typeof userOshiProfile !== 'undefined' ? userOshiProfile : null,
+          oshiBudgetState: typeof oshiBudgetState !== 'undefined' ? oshiBudgetState : null
         };
 
         const manifestBlob = new Blob([JSON.stringify(manifestData)], { type: 'application/json;charset=utf-8' });
@@ -13505,13 +13744,17 @@ function switchCheerModalTab(mode) {
           localStorage.setItem('cheki_last_cloud_sync', nowIso);
           localStorage.setItem('cheki_last_backup_at', nowIso);
           localStorage.setItem('cheki_last_cloud_count', String(cards.length));
+          localStorage.setItem('cheki_last_cloud_pc_count', String(pcSyncStats.total));
         } catch (_) {}
 
-        setCloudProgressUI(true, `✅ 增量備份完成！上傳 ${completedUploads} 張 · 跳過未改動 ${skippedCount} 張`, 100);
+        const pcPart = (pcSyncStats.total > 0 || pcSyncStats.trashed > 0)
+          ? ` · 🃏 小卡上傳 ${pcSyncStats.uploaded} 套 / 跳過 ${pcSyncStats.skipped} 套`
+          : '';
+        setCloudProgressUI(true, `✅ 增量備份完成！上傳 ${completedUploads} 張 · 跳過未改動 ${skippedCount} 張${pcPart}`, 100);
         updateCloudSyncStatusSummary();
         if (typeof updateStorageStatsInModal === 'function') updateStorageStatsInModal();
         if (typeof window.showChekiToast === 'function') {
-          window.showChekiToast(`☁️ 雲端同步成功！上傳 ${completedUploads} 張，極速跳過 ${skippedCount} 張 ✨`, 3800);
+          window.showChekiToast(`☁️ 雲端同步成功！上傳 ${completedUploads} 張，極速跳過 ${skippedCount} 張${pcPart} ✨`, 4000);
         }
       } catch (err) {
         setCloudProgressUI(false);
@@ -13521,13 +13764,13 @@ function switchCheerModalTab(mode) {
       }
     };
 
-    // ⬇️ 核心功能 2：從 Google Drive 增量還原 / 跨機同步（本機已有的同畫質相片免重複下載！）
+    // ⬇️ 核心功能 2：從 Google Drive 增量還原 / 跨機同步（本機已有的同畫質相片與小卡免重複下載！）
     window.startGoogleDriveIncrementalRestore = async function() {
       if (gdriveIsSyncing) return;
       const mirrorOverwrite = Boolean(document.getElementById('gdriveMirrorRestoreCb')?.checked);
       const confirmMsg = mirrorOverwrite
-        ? '確定要以「完整鏡像覆蓋模式」從 Google Drive 還原嗎？\n（本機將會完全跟足雲端清單，雲端沒有的本機相片會被移除）'
-        : '確定要從 Google Drive 執行「智能增量還原」嗎？\n（會自動下載本機缺少或已更新的相片並同步最新筆記與設定，本機已有的相同相片免重複下載！）';
+        ? '確定要以「完整鏡像覆蓋模式」從 Google Drive 還原嗎？\n（本機將會完全跟足雲端清單，雲端沒有的本機相片與小卡系列會被移除）'
+        : '確定要從 Google Drive 執行「智能增量還原」嗎？\n（會自動下載本機缺少或已更新的相片、小卡與最新筆記設定，本機已有的相同內容免重複下載！）';
       if (!confirm(confirmMsg)) return;
 
       gdriveIsSyncing = true;
@@ -13542,141 +13785,214 @@ function switchCheerModalTab(mode) {
 
         const remoteFiles = await listAllBackupFilesInFolder(folderId);
         const manifestFile = remoteFiles.find(f => f.name === GDRIVE_MANIFEST_NAME);
-        if (!manifestFile) {
-          throw new Error('找不到雲端索引檔 cheki_manifest.json，請確認上次備份已完成！');
+        const hasRemotePcFiles = remoteFiles.some(f => f.name && f.name.startsWith('pc_series_') && f.name.endsWith('.json'));
+        if (!manifestFile && !hasRemotePcFiles) {
+          throw new Error('找不到雲端索引檔 cheki_manifest.json 或小卡備份檔，請確認上次備份已完成！');
         }
 
+        let remoteDeskBgFile = null;
         const remoteFileByCardId = new Map();
         remoteFiles.forEach(f => {
-          if (f.name.startsWith('cheki_') && f.name.endsWith('.jpg')) {
+          if (f.name === GDRIVE_DESK_BG_NAME) {
+            remoteDeskBgFile = f;
+          } else if (f.name.startsWith('cheki_') && f.name.endsWith('.jpg')) {
             const cid = (f.appProperties && f.appProperties.cardId) || f.name.slice(6, -4);
             remoteFileByCardId.set(String(cid), f.id);
           }
         });
 
-        const mfRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(manifestFile.id)}?alt=media`, {
-          headers: { 'Authorization': `Bearer ${gdriveAccessToken}` }
-        });
-        if (!mfRes.ok) throw new Error('無法下載雲端索引檔');
-        const manifest = await mfRes.json();
-
-        // 1. 還原全域設定、相簿、自訂標籤、倒數行程、連拍套組與個人檔案
-        if (Array.isArray(manifest.albums)) {
-          manifest.albums.forEach(a => { if (a && !albums.includes(a)) albums.push(a); });
-          await saveAlbumsToDB();
-        }
-        if (manifest.deskBgConfig && typeof manifest.deskBgConfig === 'object') {
-          deskBgConfig = { ...deskBgConfig, ...manifest.deskBgConfig };
-          await saveDeskBgConfigToDB();
-        }
-        if (Array.isArray(manifest.customChekiTags) && typeof customChekiTags !== 'undefined') {
-          manifest.customChekiTags.forEach(t => {
-            if (t && t.id && !customChekiTags.some(x => x.id === t.id)) customChekiTags.push(t);
-          });
-          if (typeof saveCustomTagsToDB === 'function') saveCustomTagsToDB();
-        }
-        if (Array.isArray(manifest.cheerEvents) && manifest.cheerEvents.length > 0 && typeof cheerEvents !== 'undefined') {
-          cheerEvents = manifest.cheerEvents;
-        }
-        if (Array.isArray(manifest.cheerTopics) && typeof cheerTopics !== 'undefined') {
-          cheerTopics = manifest.cheerTopics;
-        }
-        if (typeof saveCheerDataToDB === 'function') saveCheerDataToDB();
-
-        if (Array.isArray(manifest.chekiSets) && typeof chekiSets !== 'undefined') {
-          chekiSets = manifest.chekiSets;
-          if (typeof saveChekiSetsToDB === 'function') saveChekiSetsToDB();
-        }
-        if (manifest.userOshiProfile && typeof userOshiProfile !== 'undefined') {
-          userOshiProfile = { ...userOshiProfile, ...manifest.userOshiProfile };
-          if (typeof saveUserOshiProfileToDB === 'function') saveUserOshiProfileToDB();
-        }
-
-        // 2. 比對本機現有相片，只下載「本機缺少」或「畫質指紋已更新」的相片
-        const localCardMap = new Map(cards.map(c => [String(c.id), c]));
-        const cardsMeta = Array.isArray(manifest.cardsMeta) ? manifest.cardsMeta : [];
-        const downloadTasks = [];
+        let manifest = null;
+        let downloadedCount = 0;
         const readyCards = [];
 
-        cardsMeta.forEach(meta => {
-          const cid = String(meta.id);
-          const local = localCardMap.get(cid);
-          const localSig = local && local.image ? getCloudCardImageSig(local.image) : '';
+        if (manifestFile) {
+          const mfRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(manifestFile.id)}?alt=media`, {
+            headers: { 'Authorization': `Bearer ${gdriveAccessToken}` }
+          });
+          if (!mfRes.ok) throw new Error('無法下載雲端索引檔');
+          manifest = await mfRes.json();
 
-          if (local && local.image && meta.imageSig && localSig === meta.imageSig) {
-            // 本機已有完全一致的高清相片，免下載直接合併最新文字筆記與標籤！
-            const merged = { ...local, ...meta, image: local.image, baseImage: local.image };
-            delete merged.imageSig;
-            delete merged.driveFileId;
-            setCardAlbums(merged, meta.albums || [meta.album || '預設相簿']);
-            readyCards.push(merged);
-          } else {
-            const targetFileId = meta.driveFileId || remoteFileByCardId.get(cid);
-            if (targetFileId) {
-              downloadTasks.push({ meta, fileId: targetFileId });
+          // 1. 還原全域設定、相簿、自訂標籤、倒數行程、連拍套組、個人檔案與應援開支帳本
+          if (Array.isArray(manifest.albums)) {
+            manifest.albums.forEach(a => { if (a && !albums.includes(a)) albums.push(a); });
+            await saveAlbumsToDB();
+          }
+          if (manifest.deskBgConfig && typeof manifest.deskBgConfig === 'object') {
+            const prevCustomImg = deskBgConfig.customImage || '';
+            deskBgConfig = { ...deskBgConfig, ...manifest.deskBgConfig };
+            const bgMeta = manifest.deskBgMeta;
+            const bgFileId = bgMeta?.fileId || (!manifest.deskBgConfig.customImage && manifest.deskBgConfig.mode === 'custom' ? remoteDeskBgFile?.id : '');
+            if (bgFileId && !manifest.deskBgConfig.customImage) {
+              const localBgSig = prevCustomImg ? getCloudCardImageSig(prevCustomImg) : '';
+              if (prevCustomImg && bgMeta?.sig && localBgSig === bgMeta.sig) {
+                deskBgConfig.customImage = prevCustomImg;
+              } else {
+                const bgRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(bgFileId)}?alt=media`, {
+                  headers: { 'Authorization': `Bearer ${gdriveAccessToken}` }
+                });
+                if (bgRes.ok) {
+                  const bgBlob = await bgRes.blob();
+                  deskBgConfig.customImage = await binaryBlobToDataUrl(bgBlob);
+                }
+              }
+            } else if (Number(manifest.version) >= 3 && !bgMeta && !manifest.deskBgConfig.customImage) {
+              deskBgConfig.customImage = '';
+            }
+            await saveDeskBgConfigToDB();
+          }
+          if (Array.isArray(manifest.customChekiTags) && typeof customChekiTags !== 'undefined') {
+            manifest.customChekiTags.forEach(t => {
+              if (t && t.id && !customChekiTags.some(x => x.id === t.id)) customChekiTags.push(t);
+            });
+            if (typeof saveCustomTagsToDB === 'function') saveCustomTagsToDB();
+          }
+          if (Array.isArray(manifest.cheerEvents) && manifest.cheerEvents.length > 0 && typeof cheerEvents !== 'undefined') {
+            cheerEvents = manifest.cheerEvents;
+          }
+          if (Array.isArray(manifest.cheerTopics) && typeof cheerTopics !== 'undefined') {
+            cheerTopics = manifest.cheerTopics;
+          }
+          if (typeof saveCheerDataToDB === 'function') saveCheerDataToDB();
+
+          if (Array.isArray(manifest.chekiSets) && typeof chekiSets !== 'undefined') {
+            chekiSets = manifest.chekiSets;
+            if (typeof saveChekiSetsToDB === 'function') saveChekiSetsToDB();
+          }
+          if (manifest.userOshiProfile && typeof userOshiProfile !== 'undefined') {
+            userOshiProfile = { ...userOshiProfile, ...manifest.userOshiProfile };
+            if (typeof saveUserOshiProfileToDB === 'function') saveUserOshiProfileToDB();
+          }
+          const incomingCloudBudget = (manifest.oshiBudgetState && typeof manifest.oshiBudgetState === 'object')
+            ? manifest.oshiBudgetState
+            : (manifest.userOshiProfile && manifest.userOshiProfile.oshiLedger ? manifest.userOshiProfile.oshiLedger : null);
+          if (incomingCloudBudget && typeof window.restoreOshiBudgetFromPayload === 'function') {
+            await window.restoreOshiBudgetFromPayload(incomingCloudBudget, mirrorOverwrite);
+          }
+
+          // 2. 比對本機現有相片，只下載「本機缺少」或「畫質指紋已更新」的相片
+          const localCardMap = new Map(cards.map(c => [String(c.id), c]));
+          const cardsMeta = Array.isArray(manifest.cardsMeta) ? manifest.cardsMeta : [];
+          const downloadTasks = [];
+          let budgetPricesTouched = false;
+
+          cardsMeta.forEach(meta => {
+            const cid = String(meta.id);
+            const local = localCardMap.get(cid);
+            const localSig = local && local.image ? getCloudCardImageSig(local.image) : '';
+
+            if (local && local.image && meta.imageSig && localSig === meta.imageSig) {
+              const merged = { ...local, ...meta, image: local.image, baseImage: local.image };
+              delete merged.imageSig;
+              delete merged.driveFileId;
+              if (meta.priceAmount === null) {
+                delete merged.priceAmount;
+                delete merged.priceCurrency;
+                if (typeof oshiBudgetState !== 'undefined' && oshiBudgetState.cardPrices && oshiBudgetState.cardPrices[cid]) {
+                  delete oshiBudgetState.cardPrices[cid];
+                  budgetPricesTouched = true;
+                }
+              }
+              setCardAlbums(merged, meta.albums || [meta.album || '預設相簿']);
+              readyCards.push(merged);
+            } else {
+              const targetFileId = meta.driveFileId || remoteFileByCardId.get(cid);
+              if (targetFileId) {
+                downloadTasks.push({ meta, fileId: targetFileId });
+              }
+            }
+          });
+
+          if (downloadTasks.length > 0) {
+            setCloudProgressUI(true, `⬇️ 需要下載 ${downloadTasks.length} 張新增/更新相片（已重用本機 ${readyCards.length} 張）...`, 16);
+
+            await runConcurrentTasks(downloadTasks, 3, async (task) => {
+              const imgRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(task.fileId)}?alt=media`, {
+                headers: { 'Authorization': `Bearer ${gdriveAccessToken}` }
+              });
+              if (imgRes.ok) {
+                const blob = await imgRes.blob();
+                const dataUrl = await binaryBlobToDataUrl(blob);
+                const restored = { ...task.meta, image: dataUrl, baseImage: dataUrl };
+                delete restored.imageSig;
+                delete restored.driveFileId;
+                if (task.meta.priceAmount === null) {
+                  delete restored.priceAmount;
+                  delete restored.priceCurrency;
+                  const rCid = String(task.meta.id);
+                  if (typeof oshiBudgetState !== 'undefined' && oshiBudgetState.cardPrices && oshiBudgetState.cardPrices[rCid]) {
+                    delete oshiBudgetState.cardPrices[rCid];
+                    budgetPricesTouched = true;
+                  }
+                }
+                setCardAlbums(restored, task.meta.albums || [task.meta.album || '預設相簿']);
+                readyCards.push(restored);
+              }
+              downloadedCount++;
+              const pct = 16 + Math.round((downloadedCount / downloadTasks.length) * 72);
+              setCloudProgressUI(
+                true,
+                `⬇️ 正在下載相片 (${downloadedCount}/${downloadTasks.length})：${task.meta.member || 'Cheki'}...`,
+                pct
+              );
+            });
+          }
+
+          setCloudProgressUI(true, '💾 正在批次寫入本機資料庫...', 90);
+
+          if (mirrorOverwrite) {
+            const cloudIdSet = new Set(cardsMeta.map(m => String(m.id)));
+            for (const locCard of cards) {
+              if (!cloudIdSet.has(String(locCard.id))) {
+                await deleteCardFromDB(locCard.id);
+              }
             }
           }
-        });
 
-        let downloadedCount = 0;
-        if (downloadTasks.length > 0) {
-          setCloudProgressUI(true, `⬇️ 需要下載 ${downloadTasks.length} 張新增/更新相片（已重用本機 ${readyCards.length} 張）...`, 16);
+          if (typeof window.saveCardsBatchToDB === 'function') {
+            await window.saveCardsBatchToDB(readyCards);
+          } else {
+            for (const rc of readyCards) await saveCardToDB(rc);
+          }
 
-          await runConcurrentTasks(downloadTasks, 3, async (task) => {
-            const imgRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(task.fileId)}?alt=media`, {
-              headers: { 'Authorization': `Bearer ${gdriveAccessToken}` }
-            });
-            if (imgRes.ok) {
-              const blob = await imgRes.blob();
-              const dataUrl = await binaryBlobToDataUrl(blob);
-              const restored = { ...task.meta, image: dataUrl, baseImage: dataUrl };
-              delete restored.imageSig;
-              delete restored.driveFileId;
-              setCardAlbums(restored, task.meta.albums || [task.meta.album || '預設相簿']);
-              readyCards.push(restored);
+          if (budgetPricesTouched && typeof saveOshiBudgetState === 'function') {
+            await saveOshiBudgetState();
+          }
+
+          await loadDataFromDB();
+          if (typeof syncFastCacheToLocalStorage === 'function') syncFastCacheToLocalStorage();
+          if (typeof updateCountdownDisplays === 'function') updateCountdownDisplays();
+        }
+
+        // 3. 同步還原小卡圖鑑 (Photocard Dex)
+        let pcRestoreStats = { downloaded: 0, reused: 0, removed: 0, total: 0, remoteFileCount: 0 };
+        if (window.PCApp && typeof window.PCApp.restoreSeriesFromDriveFolder === 'function') {
+          setCloudProgressUI(true, '🃏 正在比對與增量還原小卡圖鑑...', 93);
+          const shouldMirrorPc = mirrorOverwrite && (hasRemotePcFiles || Boolean(manifest && typeof manifest.totalPhotocardSeries === 'number'));
+          pcRestoreStats = await window.PCApp.restoreSeriesFromDriveFolder(folderId, remoteFiles, gdriveAccessToken, {
+            mirrorOverwrite: shouldMirrorPc,
+            onProgress: (done, total, title) => {
+              const pct = total > 0 ? 93 + Math.round((done / total) * 6) : 99;
+              setCloudProgressUI(true, `🃏 正在下載小卡圖鑑 (${done}/${total})：${title}...`, pct);
             }
-            downloadedCount++;
-            const pct = 16 + Math.round((downloadedCount / downloadTasks.length) * 76);
-            setCloudProgressUI(
-              true,
-              `⬇️ 正在下載相片 (${downloadedCount}/${downloadTasks.length})：${task.meta.member || 'Cheki'}...`,
-              pct
-            );
           });
         }
 
-        setCloudProgressUI(true, '💾 正在批次寫入本機資料庫...', 95);
-
-        // 若為完整鏡像模式，刪除不在雲端清單內的本機相片
-        if (mirrorOverwrite) {
-          const cloudIdSet = new Set(cardsMeta.map(m => String(m.id)));
-          for (const locCard of cards) {
-            if (!cloudIdSet.has(String(locCard.id))) {
-              await deleteCardFromDB(locCard.id);
-            }
-          }
-        }
-
-        if (typeof window.saveCardsBatchToDB === 'function') {
-          await window.saveCardsBatchToDB(readyCards);
-        } else {
-          for (const rc of readyCards) await saveCardToDB(rc);
-        }
-
-        await loadDataFromDB();
-        if (typeof syncFastCacheToLocalStorage === 'function') syncFastCacheToLocalStorage();
-        if (typeof updateCountdownDisplays === 'function') updateCountdownDisplays();
-
+        const pcNowCount = (window.PCApp && Array.isArray(window.PCApp.state?.seriesList)) ? window.PCApp.state.seriesList.length : pcRestoreStats.total;
         const nowIso = new Date().toISOString();
         try {
           localStorage.setItem('cheki_last_cloud_sync', nowIso);
           localStorage.setItem('cheki_last_cloud_count', String(cards.length));
+          localStorage.setItem('cheki_last_cloud_pc_count', String(pcNowCount));
         } catch (_) {}
 
-        setCloudProgressUI(true, `✅ 雲端還原完成！下載 ${downloadedCount} 張 · 本機免下載重用 ${readyCards.length - downloadedCount} 張`, 100);
+        const reusedCards = Math.max(0, readyCards.length - downloadedCount);
+        const pcSummary = (pcRestoreStats.total > 0 || pcRestoreStats.removed > 0)
+          ? ` · 🃏 小卡 ${pcRestoreStats.total} 套（下載 ${pcRestoreStats.downloaded} / 重用 ${pcRestoreStats.reused}）`
+          : '';
+        setCloudProgressUI(true, `✅ 雲端還原完成！下載 ${downloadedCount} 張 · 重用 ${reusedCards} 張${pcSummary}`, 100);
         updateCloudSyncStatusSummary();
         if (typeof window.showChekiToast === 'function') {
-          window.showChekiToast(`☁️ 成功同步 ${readyCards.length} 張拍立得（新下載 ${downloadedCount} 張）！`, 4000);
+          window.showChekiToast(`☁️ 成功同步 ${readyCards.length} 張拍立得（新下載 ${downloadedCount} 張）${pcSummary}！`, 4200);
         }
       } catch (err) {
         setCloudProgressUI(false);
@@ -13689,18 +14005,32 @@ function switchCheerModalTab(mode) {
     // UI 與視窗管理
     window.saveGoogleClientIdFromUI = function() {
       const inp = document.getElementById('gdriveClientIdInput');
-      const val = (inp?.value || '').trim();
-      if (!val || !val.includes('.apps.googleusercontent.com')) {
-        alert('請輸入正確的 Google OAuth Client ID（結尾應為 .apps.googleusercontent.com）');
+      const cleanCid = sanitizeGoogleClientId(inp?.value || '');
+      if (!cleanCid) {
+        alert('請貼上完整的「網頁應用程式 (Web application)」Google OAuth Client ID！\n格式範例：1234567890-abcdefg.apps.googleusercontent.com\n\n💡 若之前出現 401 invalid_client，代表貼錯 ID、ID 已被刪除，或誤用了 Android 類型 Client ID。');
         return;
       }
-      localStorage.setItem('cheki_google_client_id', val);
+      if (inp) inp.value = cleanCid;
+      localStorage.setItem('cheki_google_client_id', cleanCid);
+
+      const hintInp = document.getElementById('gdriveLoginHintInput');
+      const hintVal = (hintInp?.value || '').trim().toLowerCase();
+      if (hintVal && hintVal.includes('@')) {
+        if (hintInp) hintInp.value = hintVal;
+        localStorage.setItem('cheki_google_login_hint', hintVal);
+      } else {
+        localStorage.removeItem('cheki_google_login_hint');
+      }
+
       gdriveAccessToken = '';
+      gdriveTokenExp = 0;
       sessionStorage.removeItem('cheki_gdrive_token');
+      sessionStorage.removeItem('cheki_gdrive_exp');
+      sessionStorage.removeItem('cheki_gdrive_email');
       document.getElementById('gdriveClientConfigBox')?.classList.add('hidden');
       updateCloudModalAuthBadge();
       if (typeof window.showChekiToast === 'function') {
-        window.showChekiToast('🔑 已儲存 Client ID！現在可以點擊增量備份連線 Google Drive');
+        window.showChekiToast('🔑 已儲存 Client ID！現在可點擊備份選擇你的 Google 授權帳號');
       }
     };
 
@@ -13718,15 +14048,16 @@ function switchCheerModalTab(mode) {
       const badge = document.getElementById('gdriveAuthStateBadge');
       if (!badge) return;
       const cid = getSavedGoogleClientId();
+      const connectedEmail = sessionStorage.getItem('cheki_gdrive_email') || getSavedGoogleLoginHint();
       if (!cid) {
         badge.className = 'px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-400 text-[10px] font-black cursor-pointer';
         badge.textContent = '⚙️ 尚未設定 Client ID';
       } else if (gdriveAccessToken && Date.now() < gdriveTokenExp - 60000) {
         badge.className = 'px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-400 text-[10px] font-black cursor-pointer';
-        badge.textContent = '🟢 Google Drive 已授權連線';
+        badge.textContent = `🟢 已授權${connectedEmail ? '：' + connectedEmail : '連線'}`;
       } else {
         badge.className = 'px-2.5 py-0.5 rounded-full bg-sky-100 text-blue-800 border border-blue-300 text-[10px] font-black cursor-pointer';
-        badge.textContent = '☁️ 點擊備份時自動登入';
+        badge.textContent = `☁️ ${connectedEmail ? '預設 ' + connectedEmail : '點擊備份時彈出選帳號'}`;
       }
     }
 
@@ -13735,11 +14066,17 @@ function switchCheerModalTab(mode) {
       if (!sumEl) return;
       const lastSync = localStorage.getItem('cheki_last_cloud_sync');
       const lastCnt = localStorage.getItem('cheki_last_cloud_count') || '0';
+      const lastPcCnt = localStorage.getItem('cheki_last_cloud_pc_count');
+      const pcCnt = (window.PCApp && Array.isArray(window.PCApp.state?.seriesList)) ? window.PCApp.state.seriesList.length : 0;
+      const expCnt = (typeof oshiBudgetState !== 'undefined' && Array.isArray(oshiBudgetState.extraExpenses))
+        ? oshiBudgetState.extraExpenses.length
+        : 0;
       if (!lastSync) {
-        sumEl.textContent = `目前本機共有 ${cards.length} 張拍立得 · 尚未執行過雲端增量同步`;
+        sumEl.textContent = `目前本機共有 ${cards.length} 張拍立得 · 🃏 小卡 ${pcCnt} 套 · 💰 帳本 ${expCnt} 筆開支 · 尚未執行過雲端增量同步`;
       } else {
         const readable = lastSync.replace('T', ' ').slice(0, 16);
-        sumEl.textContent = `上次雲端同步：${readable}（雲端紀錄 ${lastCnt} 張 ｜ 本機現有 ${cards.length} 張）`;
+        const cloudPcStr = lastPcCnt !== null ? ` / 小卡 ${lastPcCnt} 套` : '';
+        sumEl.textContent = `上次雲端同步：${readable}（雲端紀錄 ${lastCnt} 張${cloudPcStr} ｜ 本機現有 ${cards.length} 張 · 🃏 ${pcCnt} 套 · 💰 帳本 ${expCnt} 筆）`;
       }
     }
 
@@ -13767,6 +14104,9 @@ function switchCheerModalTab(mode) {
                 <span id="gdriveAuthStateBadge" onclick="document.getElementById('gdriveClientConfigBox').classList.toggle('hidden')" class="px-2.5 py-0.5 rounded-full bg-sky-100 text-blue-800 border border-blue-300 text-[10px] font-black cursor-pointer">檢查中...</span>
               </div>
               <p id="gdriveLastSyncSummary" class="text-[11px] font-bold text-zinc-600"></p>
+              <div class="flex items-center justify-end gap-1.5 pt-0.5">
+                <button type="button" onclick="switchGoogleDriveAccount()" class="px-2.5 py-1 rounded-xl bg-white border border-cheki-dark text-[10.5px] font-black text-zinc-800 hover:bg-amber-50 active:scale-95">👤 切換 Google 授權帳號</button>
+              </div>
 
               <!-- 同步進度條 -->
               <div id="gdriveProgressWrap" class="hidden pt-1 space-y-1">
@@ -13813,10 +14153,13 @@ function switchCheerModalTab(mode) {
                   <button type="button" onclick="copyCurrentVercelOrigin()" class="px-2 py-0.5 rounded-lg bg-blue-100 border border-cheki-dark text-[10px] font-black text-blue-900 shrink-0">複製網址</button>
                 </div>
                 <input id="gdriveClientIdInput" type="text" placeholder="貼上 xxxx.apps.googleusercontent.com" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-bold bg-white">
+                <input id="gdriveLoginHintInput" type="email" placeholder="指定授權 Gmail（選填，留空則彈出帳號選擇器）" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-bold bg-white">
                 <div class="flex gap-1.5">
-                  <button type="button" onclick="saveGoogleClientIdFromUI()" class="flex-1 py-2 rounded-xl bg-cheki-accent text-white neo-btn text-xs font-black">💾 儲存 Client ID</button>
-                  <button type="button" onclick="ensureGoogleDriveToken(true).catch(e=>alert(e.message))" class="px-3 py-2 rounded-xl bg-white neo-btn text-xs font-black">🔄 重新授權</button>
+                  <button type="button" onclick="saveGoogleClientIdFromUI()" class="flex-1 py-2 rounded-xl bg-cheki-accent text-white neo-btn text-xs font-black">💾 儲存設定</button>
+                  <button type="button" onclick="switchGoogleDriveAccount()" class="px-2.5 py-2 rounded-xl bg-white neo-btn text-xs font-black">👤 選帳號授權</button>
+                  <button type="button" onclick="clearSavedGoogleClientId()" class="px-2.5 py-2 rounded-xl bg-rose-50 border-2 border-cheki-dark text-rose-700 text-xs font-black active:scale-95">🗑️ 清除重設</button>
                 </div>
+                <p class="text-[10px] font-bold text-amber-900 leading-snug">💡 若出現 401 invalid_client，請確認於 Google Cloud 建立的是「網頁應用程式 (Web application)」類型 Client ID，而非 Android 類型。</p>
               </div>
             </div>
           </div>
@@ -13835,12 +14178,16 @@ function switchCheerModalTab(mode) {
       const cidInp = document.getElementById('gdriveClientIdInput');
       if (cidInp) cidInp.value = savedCid;
 
+      const hintInp = document.getElementById('gdriveLoginHintInput');
+      if (hintInp) hintInp.value = getSavedGoogleLoginHint();
+
       const cfgBox = document.getElementById('gdriveClientConfigBox');
       if (cfgBox) cfgBox.classList.toggle('hidden', Boolean(savedCid));
 
       updateCloudModalAuthBadge();
       updateCloudSyncStatusSummary();
       document.getElementById('cloudSyncModal').classList.remove('hidden');
+      loadGoogleGisSdk().catch(() => {});
     };
 
     window.closeCloudSyncModal = function() {
@@ -13996,34 +14343,70 @@ function switchCheerModalTab(mode) {
       return { amount: amt, currency: cur, hkd: convertToHkd(amt, cur), isEstimated: true };
     }
 
+    const DEFAULT_OSHI_BUDGET_STATE = {
+      displayCurrency: 'HKD',
+      jpyPer100ToHkd: 5.10,
+      privacyMasked: false,
+      autoEstimateUnpriced: true,
+      monthlyBudgetHkd: 3000,
+      defaultSignedPrice: 2000,
+      defaultSignedCurrency: 'JPY',
+      defaultUnsignedPrice: 1500,
+      defaultUnsignedCurrency: 'JPY',
+      memberRules: {},
+      cardPrices: {},
+      extraExpenses: []
+    };
+
     // 載入與儲存帳本狀態（自動同步至 IndexedDB 與雲端備份設定）
     function loadOshiBudgetState() {
       try {
         const raw = JSON.parse(localStorage.getItem('cheki_oshi_budget_v1') || 'null');
         if (raw && typeof raw === 'object') {
-          oshiBudgetState = { ...oshiBudgetState, ...raw };
+          oshiBudgetState = { ...DEFAULT_OSHI_BUDGET_STATE, ...oshiBudgetState, ...raw };
         }
       } catch (_) {}
 
-      if (typeof userOshiProfile !== 'undefined' && userOshiProfile && userOshiProfile.oshiLedger) {
-        oshiBudgetState = { ...oshiBudgetState, ...userOshiProfile.oshiLedger };
+      if (!db) {
+        if (typeof userOshiProfile !== 'undefined' && userOshiProfile && userOshiProfile.oshiLedger && typeof userOshiProfile.oshiLedger === 'object') {
+          oshiBudgetState = { ...DEFAULT_OSHI_BUDGET_STATE, ...oshiBudgetState, ...userOshiProfile.oshiLedger };
+        }
+        syncCardPricesWithMemory();
+        return Promise.resolve(oshiBudgetState);
       }
 
-      if (db) {
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          syncCardPricesWithMemory();
+          try { localStorage.setItem('cheki_oshi_budget_v1', JSON.stringify(oshiBudgetState)); } catch (_) {}
+          if (currentTab === 'stats' && typeof renderStatsBudgetSummaryCard === 'function') {
+            renderStatsBudgetSummaryCard();
+          }
+          resolve(oshiBudgetState);
+        };
         try {
           const tx = db.transaction('meta', 'readonly');
           const req = tx.objectStore('meta').get('oshiBudgetData');
           tx.oncomplete = () => {
             if (req.result && req.result.value && typeof req.result.value === 'object') {
-              oshiBudgetState = { ...oshiBudgetState, ...req.result.value };
+              oshiBudgetState = { ...DEFAULT_OSHI_BUDGET_STATE, ...oshiBudgetState, ...req.result.value };
+              finish();
+            } else if (typeof userOshiProfile !== 'undefined' && userOshiProfile && userOshiProfile.oshiLedger && typeof userOshiProfile.oshiLedger === 'object') {
+              oshiBudgetState = { ...DEFAULT_OSHI_BUDGET_STATE, ...oshiBudgetState, ...userOshiProfile.oshiLedger };
+              saveOshiBudgetState().then(finish);
+            } else {
+              finish();
             }
-            syncCardPricesWithMemory();
-            try { localStorage.setItem('cheki_oshi_budget_v1', JSON.stringify(oshiBudgetState)); } catch (_) {}
-            if (currentTab === 'stats') renderStatsBudgetSummaryCard();
           };
-        } catch (_) {}
-      }
-      syncCardPricesWithMemory();
+          tx.onerror = finish;
+          tx.onabort = finish;
+        } catch (_) {
+          finish();
+        }
+      });
     }
 
     function syncCardPricesWithMemory() {
@@ -14043,17 +14426,74 @@ function switchCheerModalTab(mode) {
 
     function saveOshiBudgetState() {
       try { localStorage.setItem('cheki_oshi_budget_v1', JSON.stringify(oshiBudgetState)); } catch (_) {}
-      if (db) {
-        try {
-          const tx = db.transaction('meta', 'readwrite');
-          tx.objectStore('meta').put({ key: 'oshiBudgetData', value: oshiBudgetState });
-        } catch (_) {}
-      }
       if (typeof userOshiProfile !== 'undefined' && userOshiProfile) {
         userOshiProfile.oshiLedger = oshiBudgetState;
         if (typeof saveUserOshiProfileToDB === 'function') saveUserOshiProfileToDB();
       }
+      if (!db) return Promise.resolve();
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction('meta', 'readwrite');
+          tx.objectStore('meta').put({ key: 'oshiBudgetData', value: oshiBudgetState });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+          tx.onabort = () => resolve();
+        } catch (_) {
+          resolve();
+        }
+      });
     }
+
+    window.restoreOshiBudgetFromPayload = async function(incoming, replaceAll = false) {
+      if (!incoming || typeof incoming !== 'object') return;
+      if (replaceAll) {
+        oshiBudgetState = {
+          ...DEFAULT_OSHI_BUDGET_STATE,
+          ...incoming,
+          memberRules: (incoming.memberRules && typeof incoming.memberRules === 'object') ? { ...incoming.memberRules } : {},
+          cardPrices: (incoming.cardPrices && typeof incoming.cardPrices === 'object') ? { ...incoming.cardPrices } : {},
+          extraExpenses: Array.isArray(incoming.extraExpenses) ? incoming.extraExpenses.map(e => ({ ...e })) : []
+        };
+      } else {
+        const existingExpenses = Array.isArray(oshiBudgetState.extraExpenses) ? oshiBudgetState.extraExpenses : [];
+        const incomingExpenses = Array.isArray(incoming.extraExpenses) ? incoming.extraExpenses : [];
+        const mergedExpenses = [];
+        const seenKeys = new Set();
+        const getExpKey = (e) => (e && e.id)
+          ? `id:${e.id}`
+          : `sig:${e?.date || ''}|${e?.category || ''}|${e?.title || ''}|${e?.amount || 0}|${e?.currency || 'JPY'}`;
+
+        [...incomingExpenses, ...existingExpenses].forEach(ex => {
+          if (!ex || typeof ex !== 'object') return;
+          const k = getExpKey(ex);
+          if (!seenKeys.has(k)) {
+            seenKeys.add(k);
+            mergedExpenses.push({ ...ex });
+          }
+        });
+
+        oshiBudgetState = {
+          ...DEFAULT_OSHI_BUDGET_STATE,
+          ...oshiBudgetState,
+          ...incoming,
+          memberRules: {
+            ...(oshiBudgetState.memberRules || {}),
+            ...((incoming.memberRules && typeof incoming.memberRules === 'object') ? incoming.memberRules : {})
+          },
+          cardPrices: {
+            ...(oshiBudgetState.cardPrices || {}),
+            ...((incoming.cardPrices && typeof incoming.cardPrices === 'object') ? incoming.cardPrices : {})
+          },
+          extraExpenses: mergedExpenses
+        };
+      }
+
+      syncCardPricesWithMemory();
+      await saveOshiBudgetState();
+      if (typeof renderStatsBudgetSummaryCard === 'function' && currentTab === 'stats') {
+        renderStatsBudgetSummaryCard();
+      }
+    };
 
     window.toggleOshiBudgetPrivacy = function() {
       oshiBudgetState.privacyMasked = !oshiBudgetState.privacyMasked;
@@ -14843,30 +15283,35 @@ function switchCheerModalTab(mode) {
       if (typeof origLoad === 'function' && !origLoad._wrappedLedgerLoad) {
         window.loadDataFromDB = async function() {
           await origLoad.apply(this, arguments);
-          loadOshiBudgetState();
+          await loadOshiBudgetState();
         };
         window.loadDataFromDB._wrappedLedgerLoad = true;
       }
 
-      // 6. 升級本機 .json 備份匯出，確保單張金額與完整應援帳本一併打包
+      // 6. 升級本機 .json 備份匯出，確保單張金額、完整應援帳本與小卡圖鑑一併打包
       window.exportAllData = function() {
         try {
           localStorage.setItem('cheki_last_backup_at', new Date().toISOString());
           saveOshiBudgetState();
         } catch (_) {}
 
+        const initPcCount = (window.PCApp && Array.isArray(window.PCApp.state?.seriesList)) ? window.PCApp.state.seriesList.length : 0;
         const exportBtns = document.querySelectorAll('button[onclick="exportAllData()"]');
         exportBtns.forEach(b => {
           b._origHtml = b.innerHTML;
-          b.innerHTML = `⏳ 正在打包 ${cards.length} 張相片與帳本...`;
+          b.innerHTML = `⏳ 正在打包 ${cards.length} 張相片 · ${initPcCount} 套小卡與帳本...`;
           b.disabled = true;
         });
         if (typeof window.showChekiToast === 'function') {
-          window.showChekiToast(`⏳ 正在打包 ${cards.length} 張拍立得與應援帳本...`, 4000);
+          window.showChekiToast(`⏳ 正在打包 ${cards.length} 張拍立得 · ${initPcCount} 套小卡與應援帳本...`, 4000);
         }
 
-        setTimeout(() => {
+        setTimeout(async () => {
           try {
+            if (window.PCApp && !window.PCApp.db && typeof window.PCApp.loadSeriesList === 'function') {
+              await window.PCApp.loadSeriesList();
+            }
+            const pcList = (window.PCApp && Array.isArray(window.PCApp.state?.seriesList)) ? window.PCApp.state.seriesList : [];
             const chunks = ['{"cards":['];
             for (let i = 0; i < cards.length; i++) {
               const c = cards[i];
@@ -14907,6 +15352,13 @@ function switchCheerModalTab(mode) {
             chunks.push(',"cheerTopics":', JSON.stringify(typeof cheerTopics !== 'undefined' ? cheerTopics : []));
             chunks.push(',"chekiSets":', JSON.stringify(typeof chekiSets !== 'undefined' ? chekiSets : []));
             chunks.push(',"userOshiProfile":', JSON.stringify(typeof userOshiProfile !== 'undefined' ? userOshiProfile : {}));
+            chunks.push(',"oshiBudgetState":', JSON.stringify(typeof oshiBudgetState !== 'undefined' ? oshiBudgetState : null));
+            chunks.push(',"photocardSeries":[');
+            for (let i = 0; i < pcList.length; i++) {
+              if (i > 0) chunks.push(',');
+              chunks.push(JSON.stringify(pcList[i]));
+            }
+            chunks.push(']');
             chunks.push(',"exportedAt":', JSON.stringify(new Date().toISOString()), '}');
 
             const blob = new Blob(chunks, { type: 'application/json;charset=utf-8' });
@@ -14925,7 +15377,7 @@ function switchCheerModalTab(mode) {
 
             const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
             if (typeof window.showChekiToast === 'function') {
-              window.showChekiToast(`✅ 備份檔已開始下載（共 ${cards.length} 張 · 約 ${sizeMB} MB）！`, 4000);
+              window.showChekiToast(`✅ 備份檔已開始下載（拍立得 ${cards.length} 張 · 小卡 ${pcList.length} 套 · 約 ${sizeMB} MB）！`, 4000);
             }
           } catch (err) {
             alert('❌ 匯出備份失敗：' + (err.message || err));
