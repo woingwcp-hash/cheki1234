@@ -91,13 +91,14 @@
       const months = [...new Set(cards.map(c => (c.date || '').slice(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)))].sort((a, b) => b.localeCompare(a));
       const curMonthVal = statsTimeFilter.startsWith('MONTH:') ? statsTimeFilter : '';
 
+      const tr = (k, fb) => (typeof window.t === 'function' ? window.t(k) : fb);
       bar.innerHTML = `
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1 min-w-0">
-            <span class="text-xs font-black text-zinc-800 truncate">📊 統計範圍：<span class="text-cheki-accent">${escHtml(getStatsTimeFilterLabel())}</span></span>
+            <span class="text-xs font-black text-zinc-800 truncate">📊 ${escHtml(tr('stats.rangeLabel', '統計範圍：'))}<span class="text-cheki-accent">${escHtml(getStatsTimeFilterLabel())}</span></span>
           </div>
           <button type="button" onclick="openStatsWrappedModal()" class="px-2.5 py-1 rounded-xl bg-gradient-to-r from-blue-500 to-pink-500 text-white neo-btn text-[11px] font-black shrink-0 flex items-center gap-1 active:scale-95">
-            📸 總結報告圖
+            ${escHtml(tr('stats.wrappedBtn', '📸 總結報告圖'))}
           </button>
         </div>
 
@@ -743,7 +744,7 @@
 
       const nick = (typeof userOshiProfile !== 'undefined' && userOshiProfile.nickname)
         ? userOshiProfile.nickname
-        : '✨ 香港のトミー (Tommy) ✨';
+        : '✨ ChekiPocket ✨';
       ctx.fillStyle = '#52525B';
       ctx.font = '900 26px "Zen Maru Gothic", sans-serif';
       ctx.textAlign = 'center';
@@ -757,14 +758,24 @@
 
     window.downloadStatsWrappedImg = function() {
       if (!statsWrappedDataUrl) return;
+      const fname = `ChekiPocket_Stats_${getStatsTimeFilterLabel()}_${getLocalDateISO()}.jpg`;
+      if (window.ChekiNative?.isNative?.()) {
+        window.ChekiNative.exportOrShareFile({ dataUrl: statsWrappedDataUrl, filename: fname, title: fname });
+        return;
+      }
       const a = document.createElement('a');
       a.href = statsWrappedDataUrl;
-      a.download = `ChekiPocket_統計報告_${getStatsTimeFilterLabel()}_${getLocalDateISO()}.jpg`;
+      a.download = fname;
       a.click();
     };
 
     window.shareStatsWrappedImg = async function() {
       if (!statsWrappedDataUrl) return;
+      if (window.ChekiNative?.isNative?.()) {
+        const fname = `ChekiPocket_Stats_${getStatsTimeFilterLabel()}_${getLocalDateISO()}.jpg`;
+        await window.ChekiNative.exportOrShareFile({ dataUrl: statsWrappedDataUrl, filename: fname, title: 'ChekiPocket Summary Report' });
+        return;
+      }
       const parsed = typeof window.dataUrlToFileSync === 'function'
         ? window.dataUrlToFileSync(statsWrappedDataUrl, `ChekiPocket_Report_${Date.now()}`)
         : null;
@@ -969,7 +980,7 @@
         const curTag = typeof selectedTagFilter !== 'undefined' ? selectedTagFilter : 'ALL';
         grid.innerHTML = `
           <div class="col-span-full text-center py-10 space-y-3">
-            <p class="text-zinc-400 font-bold text-sm">此分類或搜尋條件下尚無拍立得</p>
+            <p class="text-zinc-400 font-bold text-sm">${escHtml(typeof window.t === 'function' ? window.t('binder.emptyFiltered') : '此分類或搜尋條件下尚無拍立得')}</p>
             ${(selectedAlbumFilter !== 'ALL' || selectedMemberFilter !== 'ALL' || favOnlyFilter || curTag !== 'ALL') ? `<button onclick="resetAllBinderFilters()" class="px-4 py-2 rounded-xl bg-blue-100 neo-btn text-xs font-black">🔄 顯示全部相簿與偶像</button>` : ''}
             ${selectedAlbumFilter !== 'ALL' ? `<button onclick="openBatchAlbumPicker('${escJsAttr(selectedAlbumFilter)}')" class="px-4 py-2 rounded-xl bg-cheki-accent text-white neo-btn text-xs font-black">➕ 從現有 Cheki 勾選加入此相簿</button>` : ''}
           </div>
@@ -1139,7 +1150,7 @@
         ...raw,
         id: raw.id ?? (Date.now() + idx + Math.floor(Math.random() * 100000)),
         createdAt: raw.createdAt || Date.now(),
-        member: raw.member || raw.idol || raw.name || '遠藤まりん',
+        member: raw.member || raw.idol || raw.name || (typeof window.t === 'function' ? window.t('binder.unnamed') : '未命名'),
         date: raw.date || getLocalDateISO(),
         locationName: raw.locationName || raw.location || '',
         lat: typeof raw.lat === 'number' ? raw.lat : null,
@@ -1658,6 +1669,11 @@
       const f = flipVideoPendingShareFile;
       if (!f) return;
       document.getElementById('fvInstantShareReadyBtn')?.classList.add('hidden');
+      if (window.ChekiNative?.isNative?.()) {
+        await window.ChekiNative.exportOrShareFile({ blob: f, filename: f.name, title: 'ChekiPocket 3D Flip Video' });
+        flipVideoPendingShareFile = null;
+        return;
+      }
       try {
         if (typeof navigator.share === 'function' && (typeof window.safeCanSharePayload !== 'function' || window.safeCanSharePayload({ files: [f] }))) {
           await navigator.share({ title: `${flipVideoCardRef?.member || 'Cheki'} 3D 翻面短片`, files: [f] });
@@ -1891,7 +1907,7 @@
       // 4. 底部個人署名水印
       const nick = (typeof userOshiProfile !== 'undefined' && userOshiProfile.nickname)
         ? userOshiProfile.nickname
-        : '✨ 香港のトミー (Tommy) ✨';
+        : '✨ ChekiPocket ✨';
       ctx.fillStyle = th.dark ? 'rgba(255,255,255,0.75)' : 'rgba(39,34,40,0.70)';
       ctx.font = '900 18px "Zen Maru Gothic", sans-serif';
       ctx.textAlign = 'center';
@@ -1995,6 +2011,18 @@
           }
         }
 
+        if (window.ChekiNative?.isNative?.()) {
+          await window.ChekiNative.exportOrShareFile({ blob, filename: fileName, title: 'ChekiPocket 3D Flip Video' });
+          return;
+        }
+        if (window.ChekiNative?.isNative?.()) {
+          await window.ChekiNative.exportOrShareFile({ blob, filename: fileName, title: 'ChekiPocket 3D Flip Video' });
+          return;
+        }
+        if (window.ChekiNative?.isNative?.()) {
+          await window.ChekiNative.exportOrShareFile({ blob, filename: fileName, title: 'ChekiPocket 3D Flip Video' });
+          return;
+        }
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -2087,7 +2115,7 @@
                     <img id="gachaFrontImg" src="" draggable="false" class="max-h-full max-w-full object-contain rounded-lg pointer-events-none">
                   </div>
                   <!-- 背面 -->
-                  <div id="gachaBackCard" class="backface-hidden rotate-y-180 absolute inset-0 rounded-2xl p-3.5 flex flex-col justify-between shadow-2xl border-2 border-white/60 instax-back-ruled text-left">
+                  <div id="gachaBackCard" class="backface-hidden rotate-y-180 absolute inset-0 rounded-2xl p-3.5 flex flex-col justify-between shadow-2xl border-2 border-white/60 chekipocket-back-ruled text-left">
                     <div class="flex justify-between items-center text-[10px] font-black opacity-90 gap-1">
                       <span id="gachaBackDate"></span>
                       <span id="gachaBackLoc" class="truncate"></span>
@@ -2103,7 +2131,7 @@
             <!-- 今日應援運勢籤盒 -->
             <div class="rounded-2xl bg-white/10 border border-white/20 p-3 space-y-1">
               <div class="flex items-center justify-between">
-                <span id="gachaCardTitle" class="font-black text-sm text-white truncate">👑 遠藤まりん</span>
+                <span id="gachaCardTitle" class="font-black text-sm text-white truncate">👑 Lucky Memory</span>
                 <span id="gachaFortuneTitle" class="text-xs font-black text-amber-300">🌟 大吉</span>
               </div>
               <p id="gachaFortuneTip" class="text-[11px] font-bold text-zinc-200 leading-relaxed"></p>

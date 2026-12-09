@@ -121,36 +121,56 @@
       }
       if (favOnlyFilter) { activeFilterCount++; activeLabels.push('★最愛'); }
 
-      const sortShortLabels = {
-        date_desc: '📅 新➔舊',
-        date_asc: '📅 舊➔新',
-        created_desc: '📥 最新入'
+      const tr = typeof window.t === 'function' ? window.t : (k, vars) => {
+        const fb = {
+          'binder.sortDateDesc': '📅 新➔舊',
+          'binder.sortDateAsc': '📅 舊➔新',
+          'binder.sortCreatedDesc': '📥 最新入',
+          'binder.filterBtn': '🎛️ 篩選',
+          'binder.resetBtn': '✕ 重設',
+          'binder.posterBtn': '🖼️ 海報',
+          'binder.colsLabel': `${vars?.n ?? ''}欄`,
+          'binder.filterByAlbum': '📁 依相簿篩選：',
+          'binder.filterByTag': '🏷️ 依類型標籤篩選：',
+          'binder.favActive': '★ 只看最愛中',
+          'binder.favInactive': '☆ 篩選最愛',
+          'binder.batchTagBtn': '⚡ 批次加標籤',
+          'binder.randomBtn': `🎲 隨機抽 (${vars?.count ?? 0}張)`,
+          'search.collapseBtn': '收起 ▲',
+        };
+        return fb[k] || k;
       };
-      const curSortLabel = sortShortLabels[typeof binderSortMode !== 'undefined' ? binderSortMode : 'date_desc'] || '📅 新➔舊';
+
+      const sortShortLabels = {
+        date_desc: tr('binder.sortDateDesc'),
+        date_asc: tr('binder.sortDateAsc'),
+        created_desc: tr('binder.sortCreatedDesc')
+      };
+      const curSortLabel = sortShortLabels[typeof binderSortMode !== 'undefined' ? binderSortMode : 'date_desc'] || sortShortLabels.date_desc;
       const curCols = typeof binderColCount !== 'undefined' ? binderColCount : 2;
 
       compactBar.innerHTML = `
         <div class="flex items-center gap-1.5 min-w-0">
           <button type="button" onclick="toggleBinderFilterDrawer()" class="px-2.5 py-1.5 rounded-xl neo-btn text-[11px] font-black flex items-center gap-1 shrink-0 transition ${isBinderFilterDrawerOpen || activeFilterCount > 0 ? 'bg-cheki-accent text-white' : 'bg-white text-cheki-dark'}">
-            <span>🎛️ 篩選${activeFilterCount > 0 ? `(${activeFilterCount})` : ''}</span>
+            <span>${escHtml(tr('binder.filterBtn'))}${activeFilterCount > 0 ? `(${activeFilterCount})` : ''}</span>
             <span class="text-[9px]">${isBinderFilterDrawerOpen ? '▲' : '▼'}</span>
           </button>
           <button type="button" onclick="cycleBinderSortMode()" class="px-2.5 py-1.5 rounded-xl bg-white neo-btn text-[11px] font-black text-cheki-dark shrink-0 active:scale-95">
-            ↕️ ${curSortLabel}
+            ↕️ ${escHtml(curSortLabel)}
           </button>
           ${activeFilterCount > 0 ? `
-            <button type="button" onclick="resetAllBinderFilters()" class="px-2 py-1 rounded-xl bg-rose-100 border border-cheki-dark text-[10px] font-black text-rose-700 shrink-0">✕ 重設</button>
+            <button type="button" onclick="resetAllBinderFilters()" class="px-2 py-1 rounded-xl bg-rose-100 border border-cheki-dark text-[10px] font-black text-rose-700 shrink-0">${escHtml(tr('binder.resetBtn'))}</button>
           ` : ''}
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0">
           <button type="button" onclick="openChekiPosterModal(getFilteredCards())" class="px-2.5 py-1.5 rounded-xl bg-emerald-300 text-cheki-dark neo-btn text-[11px] font-black shrink-0">
-            🖼️ 海報
+            ${escHtml(tr('binder.posterBtn'))}
           </button>
           <div class="flex items-center bg-zinc-200/80 p-0.5 rounded-xl border-2 border-cheki-dark shrink-0">
             ${[2, 3, 4].map(col => `
               <button type="button" onclick="setBinderColCount(${col})" class="px-2 py-0.5 rounded-lg text-[10px] font-black transition ${curCols === col ? 'bg-cheki-accent text-white shadow-sm' : 'text-zinc-600'}">
-                ${col}欄
+                ${escHtml(tr('binder.colsLabel', { n: col }))}
               </button>
             `).join('')}
           </div>
@@ -167,7 +187,7 @@
 
         const albWrap = document.createElement('div');
         albWrap.className = 'space-y-1';
-        albWrap.innerHTML = `<p class="text-[10px] font-black text-zinc-500">📁 依相簿篩選：</p>`;
+        albWrap.innerHTML = `<p data-i18n="binder.filterByAlbum" class="text-[10px] font-black text-zinc-500">${escHtml(tr('binder.filterByAlbum'))}</p>`;
         albWrap.appendChild(albumPills);
         if (actionBar) albWrap.appendChild(actionBar);
         drawer.appendChild(albWrap);
@@ -175,7 +195,7 @@
         if (tagPills) {
           const tagWrap = document.createElement('div');
           tagWrap.className = 'space-y-1 pt-1 border-t border-zinc-100';
-          tagWrap.innerHTML = `<p class="text-[10px] font-black text-zinc-500">🏷️ 依類型標籤篩選：</p>`;
+          tagWrap.innerHTML = `<p data-i18n="binder.filterByTag" class="text-[10px] font-black text-zinc-500">${escHtml(tr('binder.filterByTag'))}</p>`;
           tagWrap.appendChild(tagPills);
           drawer.appendChild(tagWrap);
         }
@@ -184,6 +204,11 @@
         quickActionsRow.id = 'binderDrawerQuickActions';
         quickActionsRow.className = 'flex items-center justify-between gap-1.5 pt-2 border-t border-zinc-100 flex-wrap';
         drawer.appendChild(quickActionsRow);
+      } else {
+        const albLabelEl = drawer.querySelector('[data-i18n="binder.filterByAlbum"]');
+        if (albLabelEl) albLabelEl.textContent = tr('binder.filterByAlbum');
+        const tagLabelEl = drawer.querySelector('[data-i18n="binder.filterByTag"]');
+        if (tagLabelEl) tagLabelEl.textContent = tr('binder.filterByTag');
       }
 
       drawer.classList.toggle('hidden', !isBinderFilterDrawerOpen);
@@ -194,16 +219,16 @@
         quickRow.innerHTML = `
           <div class="flex items-center gap-1.5 flex-wrap">
             <button type="button" onclick="toggleFavFilter()" class="px-3 py-1 rounded-xl neo-btn text-[11px] font-black ${favOnlyFilter ? 'bg-amber-300 text-cheki-dark' : 'bg-zinc-100 text-zinc-700'}">
-              ${favOnlyFilter ? '★ 只看最愛中' : '☆ 篩選最愛'}
+              ${escHtml(favOnlyFilter ? tr('binder.favActive') : tr('binder.favInactive'))}
             </button>
             <button type="button" onclick="openBatchTagOldChekisModal()" class="px-3 py-1 rounded-xl bg-pink-100 text-cheki-accent neo-btn text-[11px] font-black">
-              ⚡ 批次加標籤
+              ${escHtml(tr('binder.batchTagBtn'))}
             </button>
             <button type="button" onclick="openRandomChekiInspect()" class="px-3 py-1 rounded-xl bg-amber-100 text-amber-900 neo-btn text-[11px] font-black">
-              🎲 隨機抽 (${filteredCount}張)
+              ${escHtml(tr('binder.randomBtn', { count: filteredCount }))}
             </button>
           </div>
-          <button type="button" onclick="toggleBinderFilterDrawer()" class="px-2.5 py-1 rounded-lg bg-zinc-100 text-zinc-500 text-[10px] font-black">收起 ▲</button>
+          <button type="button" onclick="toggleBinderFilterDrawer()" class="px-2.5 py-1 rounded-lg bg-zinc-100 text-zinc-500 text-[10px] font-black">${escHtml(tr('search.collapseBtn'))}</button>
         `;
       }
     }
@@ -414,7 +439,7 @@
     // =========================================================================
     const OSHI_THEMES = {
       pink:   { name: '🌸 甜美櫻粉', accent: '#FF5C8A', bg: '#FFF7F9', header: 'rgba(255,247,249,0.92)', pill: '#FCE7F3', border: '#272228', dark: false },
-      blue:   { name: '💙 まりん天藍', accent: '#2563EB', bg: '#F0F7FF', header: 'rgba(240,247,255,0.92)', pill: '#DBEAFE', border: '#1E293B', dark: false },
+      blue:   { name: '💙 晴空天藍', accent: '#2563EB', bg: '#F0F7FF', header: 'rgba(240,247,255,0.92)', pill: '#DBEAFE', border: '#1E293B', dark: false },
       mint:   { name: '💚 薄荷翠綠', accent: '#0D9488', bg: '#F0FDFA', header: 'rgba(240,253,250,0.92)', pill: '#CCFBF1', border: '#1E293B', dark: false },
       purple: { name: '💜 夢幻薰紫', accent: '#7C3AED', bg: '#FAF5FF', header: 'rgba(250,245,255,0.92)', pill: '#F3E8FF', border: '#272228', dark: false },
       yellow: { name: '💛 閃耀檸檬', accent: '#D97706', bg: '#FEFCE8', header: 'rgba(254,252,232,0.92)', pill: '#FEF3C7', border: '#272228', dark: false },
@@ -845,7 +870,7 @@
         }
 
         /* 💌 仿真拍立得背面紀念卡橫紋與郵戳感 */
-        .instax-back-ruled {
+        .chekipocket-back-ruled {
           background-image: repeating-linear-gradient(
             transparent,
             transparent 27px,
@@ -871,6 +896,9 @@
       root.style.setProperty('--oshi-pill', t.pill);
       root.style.setProperty('--oshi-border', t.border);
       document.body.dataset.dark = t.dark ? 'true' : 'false';
+      if (window.ChekiNative && typeof window.ChekiNative.syncStatusBarTheme === 'function') {
+        window.ChekiNative.syncStatusBarTheme(Boolean(t.dark));
+      }
 
       const themeMeta = document.querySelector('meta[name="theme-color"]');
       if (themeMeta) themeMeta.setAttribute('content', t.bg);
@@ -893,24 +921,28 @@
     function renderOshiThemePopoverUI() {
       const pop = document.getElementById('oshiThemePopover');
       if (!pop) return;
+      const tr = typeof window.t === 'function' ? window.t : (k, fb) => fb || k;
       pop.innerHTML = `
         <div class="flex items-center justify-between border-b border-zinc-200 pb-1.5 px-1">
-          <span class="text-xs font-black text-zinc-800">🎨 切換全 App 應援主題色</span>
+          <span class="text-xs font-black text-zinc-800">${escHtml(typeof window.t === 'function' ? window.t('theme.popoverTitle') : '🎨 切換全 App 應援主題色')}</span>
           <button type="button" onclick="document.getElementById('oshiThemePopover').classList.add('hidden')" class="text-xs font-black text-zinc-400">✕</button>
         </div>
         <div class="grid grid-cols-2 gap-1.5">
           ${Object.entries(OSHI_THEMES).map(([k, v]) => {
             const active = currentOshiTheme === k;
+            const fallbackName = v.name.replace(/^[^\s]+\s/, '');
+            const displayName = typeof window.t === 'function' ? window.t(`theme.${k}`) : fallbackName;
             return `
               <button type="button" onclick="applyOshiTheme('${k}');document.getElementById('oshiThemePopover').classList.add('hidden');" class="py-2 px-2.5 rounded-xl border-2 text-[11px] font-black flex items-center gap-1.5 transition active:scale-95 ${active ? 'border-zinc-900 bg-zinc-900 text-white shadow' : 'border-zinc-200 bg-zinc-50 text-zinc-700'}">
                 <span class="w-3.5 h-3.5 rounded-full border border-black/30 shrink-0" style="background-color:${v.accent}"></span>
-                <span class="truncate">${v.name.replace(/^[^\s]+\s/, '')}</span>
+                <span class="truncate">${escHtml(displayName)}</span>
               </button>
             `;
           }).join('')}
         </div>
       `;
     }
+    window.renderOshiThemePopoverUI = renderOshiThemePopoverUI;
 
     // 3. 升級卡冊項目為「仿真透明卡冊袋 + 圓角索引貼紙」
     function upgradeBinderPocketCardsVisual() {
@@ -1049,7 +1081,7 @@
 
       const backCard = document.getElementById('inspectBackCard');
       if (backCard) {
-        backCard.classList.add('instax-back-ruled');
+        backCard.classList.add('chekipocket-back-ruled');
         const dateEl = document.getElementById('inspectBackDate');
         const locEl = document.getElementById('inspectBackLocation');
         const memberEl = document.getElementById('inspectBackMember');
@@ -1074,7 +1106,8 @@
           const existingPlaqueName = memberEl.querySelector('[data-plaque-name="1"]');
           if (!existingPlaqueName) {
             const curMember = activeCard ? (activeCard.member || '') : (memberEl.textContent || '').trim();
-            memberEl.innerHTML = `<span class="text-[9px] tracking-widest opacity-70">INSTAX CHEKI MEMORY</span><span data-plaque-name="1" class="text-sm font-black">✒️ ${escHtml(curMember)}</span>`;
+            const memBanner = typeof window.t === 'function' ? window.t('inspect.memoryBanner') : 'CHEKIPOCKET MEMORY';
+            memberEl.innerHTML = `<span class="text-[9px] tracking-widest opacity-70">${escHtml(memBanner)}</span><span data-plaque-name="1" class="text-sm font-black">✒️ ${escHtml(curMember)}</span>`;
           } else if (activeCard) {
             existingPlaqueName.textContent = `✒️ ${activeCard.member || ''}`;
           }
@@ -1430,18 +1463,23 @@
           chunks.push('}');
 
           const blob = new Blob(chunks, { type: 'application/json;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.style.display = 'none';
-          a.href = url;
-          a.download = `ChekiPocket_Backup_${cards.length}cards_${getLocalDateISO()}.json`;
-          document.body.appendChild(a);
-          a.click();
+          const fname = `ChekiPocket_Backup_${cards.length}cards_${getLocalDateISO()}.json`;
+          if (window.ChekiNative?.isNative?.()) {
+            window.ChekiNative.exportOrShareFile({ blob, filename: fname, title: fname });
+          } else {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.style.display = 'none';
+            a.href = url;
+            a.download = fname;
+            document.body.appendChild(a);
+            a.click();
 
-          setTimeout(() => {
-            a.remove();
-            URL.revokeObjectURL(url); // 延長至 60 秒後釋放，確保手機大檔案完整寫入磁碟
-          }, 60000);
+            setTimeout(() => {
+              a.remove();
+              URL.revokeObjectURL(url); // 延長至 60 秒後釋放，確保手機大檔案完整寫入磁碟
+            }, 60000);
+          }
 
           const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
           window.showChekiToast(`✅ 備份檔已開始下載（共 ${cards.length} 張 · 約 ${sizeMB} MB）！`, 4000);
@@ -1852,8 +1890,8 @@
     // (1. 永久儲存鎖 | 2. 容量監測與暫存瘦身 | 3. 個人應援檔案 | 4. 私隱權聲明)
     // =========================================================================
     let userOshiProfile = {
-      nickname: '✨ 香港のトミー (Tommy) ✨',
-      defaultOshi: '遠藤まりん',
+      nickname: '',
+      defaultOshi: '',
       defaultBackColor: '#60A5FA'
     };
     let currentBackupTab = 'storage'; // 'storage' | 'profile'
@@ -1911,17 +1949,18 @@
       // 1. 同步更新全螢幕大字報底部署名
       const flashModal = document.getElementById('flashcardModal');
       if (flashModal && flashModal.lastElementChild) {
-        flashModal.lastElementChild.textContent = userOshiProfile.nickname || '✨ CHEKIPOCKET ✨';
+        flashModal.lastElementChild.textContent = userOshiProfile.nickname || '✨ ChekiPocket ✨';
       }
 
       // 2. 同步更新輸入框 placeholder
+      const trPh = typeof window.t === 'function' ? window.t('edit.memberPlaceholder') : '例如：成員名稱';
       const memberInput = document.getElementById('cardMemberInput');
       if (memberInput) {
-        memberInput.placeholder = `例如：${userOshiProfile.defaultOshi || '遠藤まりん'}`;
+        memberInput.placeholder = userOshiProfile.defaultOshi || trPh;
       }
       const cdIdolInput = document.getElementById('cdIdolInput');
       if (cdIdolInput) {
-        cdIdolInput.placeholder = `例：${userOshiProfile.defaultOshi || '遠藤まりん'}`;
+        cdIdolInput.placeholder = userOshiProfile.defaultOshi || trPh;
       }
     }
 
@@ -2101,8 +2140,8 @@
 
     // 👤 儲存個人應援檔案設定
     window.saveUserOshiProfileFromUI = function() {
-      const oshiVal = (document.getElementById('profileDefaultOshiInput')?.value || '').trim() || '遠藤まりん';
-      const nickVal = (document.getElementById('profileNicknameInput')?.value || '').trim() || '✨ 香港のトミー (Tommy) ✨';
+      const oshiVal = (document.getElementById('profileDefaultOshiInput')?.value || '').trim();
+      const nickVal = (document.getElementById('profileNicknameInput')?.value || '').trim() || 'ChekiPocket';
       const colorVal = (document.getElementById('profileDefaultColorInput')?.value || '#60A5FA').toUpperCase();
 
       userOshiProfile = {
@@ -2139,8 +2178,8 @@
           <div class="flex items-center gap-1.5">
             <span class="text-xl">${isStorage ? '📦' : '👤'}</span>
             <div>
-              <h3 class="font-black text-base leading-tight">資料安全備份 & 個人應援設定</h3>
-              <p class="text-[10px] text-zinc-500 font-bold">100% 本機永久儲存保護 · Google Play 認證架構</p>
+              <h3 class="font-black text-base leading-tight">${escHtml(typeof window.t === 'function' ? window.t('backup.modalTitle') : '資料安全備份 & 個人應援設定')}</h3>
+              <p class="text-[10px] text-zinc-500 font-bold">${escHtml(typeof window.t === 'function' ? window.t('backup.modalSub') : '本機離線優先儲存 · Google Play 合規架構')}</p>
             </div>
           </div>
           <button type="button" onclick="closeBackupModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm shrink-0">✕</button>
@@ -2149,10 +2188,10 @@
         <!-- 分頁切換列 -->
         <div class="grid grid-cols-2 gap-1.5 bg-zinc-100 p-1 rounded-2xl border-2 border-cheki-dark">
           <button type="button" onclick="switchBackupModalTab('storage')" class="py-1.5 rounded-xl text-xs font-black transition ${isStorage ? 'bg-cheki-accent text-white neo-btn' : 'text-zinc-600'}">
-            📦 備份與容量保護
+            ${escHtml(typeof window.t === 'function' ? window.t('backup.tabStorage') : '📦 備份與容量保護')}
           </button>
           <button type="button" onclick="switchBackupModalTab('profile')" class="py-1.5 rounded-xl text-xs font-black transition ${!isStorage ? 'bg-blue-500 text-white neo-btn' : 'text-zinc-600'}">
-            👤 個人檔案 & 私隱
+            ${escHtml(typeof window.t === 'function' ? window.t('backup.tabProfile') : '👤 個人檔案 & 私隱')}
           </button>
         </div>
 
@@ -2187,44 +2226,55 @@
 
             <div class="space-y-2">
               <button type="button" onclick="exportAllData()" class="w-full py-3 rounded-2xl bg-emerald-300 neo-btn font-black text-xs text-zinc-900 flex items-center justify-center gap-1.5">
-                ⬇️ 匯出完整備份檔 (.json · 含拍立得 / 小卡 / 帳本)
+                ${escHtml(typeof window.t === 'function' ? window.t('backup.exportBtn') : '⬇️ 匯出完整備份檔 (.json)')}
               </button>
               <label class="block w-full py-3 rounded-2xl bg-amber-200 neo-btn font-black text-xs text-zinc-900 text-center cursor-pointer">
-                ⬆️ 選取備份檔匯入還原 (.json)
+                ${escHtml(typeof window.t === 'function' ? window.t('backup.importBtn') : '⬆️ 選取備份檔匯入還原 (.json)')}
                 <input type="file" accept=".json,application/json" class="hidden" onchange="importAllData(event)">
               </label>
             </div>
           </div>
         ` : `
-          <!-- 分頁 2：個人應援設定 & Google Play 私隱權聲明 -->
+          <!-- 分頁 2：語言、個人應援設定 & Google Play 私隱權聲明 -->
           <div class="space-y-3">
+            <div class="rounded-2xl border-2 border-cheki-dark bg-sky-50/70 p-2.5 space-y-1.5">
+              <p class="text-[11px] font-black text-zinc-800">${escHtml(typeof window.t === 'function' ? window.t('lang.label') : '🌐 介面語言 / 言語 / Language')}</p>
+              <div class="grid grid-cols-3 gap-1.5">
+                <button type="button" data-lang-pill="zh-Hant" onclick="window.setChekiLanguage?.('zh-Hant')" class="py-1.5 rounded-xl border-2 border-cheki-dark text-[11px] font-black transition ${(window.ChekiI18n?.getLang?.() || 'zh-Hant') === 'zh-Hant' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">繁體中文</button>
+                <button type="button" data-lang-pill="ja" onclick="window.setChekiLanguage?.('ja')" class="py-1.5 rounded-xl border-2 border-cheki-dark text-[11px] font-black transition ${window.ChekiI18n?.getLang?.() === 'ja' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">日本語</button>
+                <button type="button" data-lang-pill="en" onclick="window.setChekiLanguage?.('en')" class="py-1.5 rounded-xl border-2 border-cheki-dark text-[11px] font-black transition ${window.ChekiI18n?.getLang?.() === 'en' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">English</button>
+              </div>
+            </div>
+
             <div class="rounded-2xl border-2 border-cheki-dark bg-pink-50/50 p-3 space-y-2.5">
               <div>
-                <label class="text-[11px] font-black text-zinc-700 block mb-1">👑 預設主推偶像名稱（新增 Cheki 時自動帶入）</label>
-                <input id="profileDefaultOshiInput" type="text" value="${escHtml(userOshiProfile.defaultOshi || '')}" placeholder="例如：遠藤まりん" class="w-full px-3 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-bold bg-white">
+                <label class="text-[11px] font-black text-zinc-700 block mb-1">${escHtml(typeof window.t === 'function' ? window.t('backup.defaultOshiLabel') : '👑 預設主推名稱')}</label>
+                <input id="profileDefaultOshiInput" type="text" value="${escHtml(userOshiProfile.defaultOshi || '')}" placeholder="${escHtml(typeof window.t === 'function' ? window.t('backup.defaultOshiPlaceholder') : '例如：成員名稱')}" class="w-full px-3 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-bold bg-white">
               </div>
 
               <div>
-                <label class="text-[11px] font-black text-zinc-700 block mb-1">📢 特典會大字報底部署名</label>
-                <input id="profileNicknameInput" type="text" value="${escHtml(userOshiProfile.nickname || '')}" placeholder="例如：✨ 香港のトミー (Tommy) ✨" class="w-full px-3 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-bold bg-white">
+                <label class="text-[11px] font-black text-zinc-700 block mb-1">${escHtml(typeof window.t === 'function' ? window.t('backup.nicknameLabel') : '📢 特典會大字報與分享卡署名')}</label>
+                <input id="profileNicknameInput" type="text" value="${escHtml(userOshiProfile.nickname || '')}" placeholder="${escHtml(typeof window.t === 'function' ? window.t('backup.nicknamePlaceholder') : '例如：你的應援暱稱')}" class="w-full px-3 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-bold bg-white">
               </div>
 
               <div class="flex items-center justify-between pt-0.5">
-                <label class="text-[11px] font-black text-zinc-700">🎨 新增拍立得預設背面應援色</label>
+                <label class="text-[11px] font-black text-zinc-700">${escHtml(typeof window.t === 'function' ? window.t('backup.defaultColorLabel') : '🎨 新增相片預設背面應援色')}</label>
                 <input id="profileDefaultColorInput" type="color" value="${escHtml(userOshiProfile.defaultBackColor || '#60A5FA')}" class="w-8 h-8 rounded-lg border-2 border-cheki-dark cursor-pointer bg-white p-0.5">
               </div>
 
               <button type="button" onclick="saveUserOshiProfileFromUI()" class="w-full py-2.5 rounded-xl bg-cheki-accent text-white neo-btn font-black text-xs">
-                💾 儲存個人應援設定
+                ${escHtml(typeof window.t === 'function' ? window.t('backup.saveProfileBtn') : '💾 儲存個人應援設定')}
               </button>
             </div>
 
             <!-- Google Play 與 PWA 資料安全與私隱權聲明 -->
             <div id="chekiPrivacyPolicyBox" class="rounded-2xl border-2 border-zinc-300 bg-zinc-50 p-3 space-y-1.5 text-[11px] text-zinc-600 font-bold leading-relaxed">
-              <p class="font-black text-xs text-zinc-800 flex items-center gap-1">🔒 私隱權與資料安全聲明 (Privacy Policy)</p>
-              <p>1. <strong>本機離線優先儲存</strong>：ChekiPocket 內所有拍立得相片、小卡圖鑑、筆記、應援帳本與行程均預設儲存在您的裝置本機資料庫 (IndexedDB) 與瀏覽器離線快取 (Service Worker)，未經使用者主動操作絕不會自動上傳。</p>
-              <p>2. <strong>用戶主動啟用的外部連線服務</strong>：開發者不設任何中轉伺服器亦不收集個人資料；僅在您主動觸發以下功能時，瀏覽器才會直接連線至對應第三方服務：(a) <strong>Google Drive 雲端同步</strong>（經 Google 官方 OAuth 登入，只讀寫專屬備份資料夾）；(b) <strong>OpenStreetMap 場地查詢與地圖圖磚</strong>（使用地名搜尋或瀏覽足跡地圖時向 Nominatim / OSM 請求座標及圖磚）；(c) <strong>Gemini API 影像增強</strong>（僅在您自行填入 API Key 並點擊 AI 修復時傳送該張相片至 Google Gemini）。</p>
-              <p>3. <strong>相機與位置權限</strong>：相機僅用於拍攝與防反光掃描（關閉視窗或離開頁面即自動停用串流）；GPS 定位僅於您手動查詢／標記場地時觸發。</p>
+              <p class="font-black text-xs text-zinc-800 flex items-center gap-1">${escHtml(typeof window.t === 'function' ? window.t('backup.privacyTitle') : '🔒 私隱權與資料安全聲明 (Privacy Policy)')}</p>
+              <p>${escHtml(typeof window.t === 'function' ? window.t('backup.privacy1') : '')}</p>
+              <p>${escHtml(typeof window.t === 'function' ? window.t('backup.privacy2') : '')}</p>
+              <p>${escHtml(typeof window.t === 'function' ? window.t('backup.privacy3') : '')}</p>
+              <p class="pt-0.5"><a href="./privacy.html" target="_blank" rel="noopener" class="text-blue-600 underline font-black">${escHtml(typeof window.t === 'function' ? window.t('backup.privacyLinkText') : '🌐 privacy.html')}</a></p>
+              <p class="text-[10px] text-zinc-500 pt-1 border-t border-zinc-200">${escHtml(typeof window.t === 'function' ? window.t('backup.disclaimerText') : '')}</p>
             </div>
           </div>
         `}
@@ -2268,7 +2318,7 @@
         window.openAddModal = function() {
           origOpenAdd.apply(this, arguments);
           const mInput = document.getElementById('cardMemberInput');
-          if (mInput) mInput.value = userOshiProfile.defaultOshi || '遠藤まりん';
+          if (mInput) mInput.value = userOshiProfile.defaultOshi || '';
           if (typeof selectBackColor === 'function' && userOshiProfile.defaultBackColor) {
             selectBackColor(userOshiProfile.defaultBackColor);
           }
@@ -2283,7 +2333,7 @@
           origToggleEv.apply(this, arguments);
           const cdIdol = document.getElementById('cdIdolInput');
           if (cdIdol && editingCheerEventId === null) {
-            cdIdol.value = userOshiProfile.defaultOshi || '遠藤まりん';
+            cdIdol.value = userOshiProfile.defaultOshi || '';
           }
         };
         window.toggleAddEventForm._wrappedUserProfile = true;
@@ -2314,7 +2364,7 @@
       if (!text) return { hasDialogue: false, lines: [] };
 
       const rawLines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-      const userPrefixRegex = /^(我|自分|僕|俺|トミー|tommy|me|🗣️|🙋‍♂️)\s*[:：]\s*(.+)$/i;
+      const userPrefixRegex = /^(我|私|自分|僕|俺|me|🗣️|🙋‍♂️)\s*[:：]\s*(.+)$/i;
       const genericSpeakerRegex = /^([^:：]{1,12})\s*[:：]\s*(.+)$/;
 
       let dialogueCount = 0;
@@ -2367,15 +2417,14 @@
       if (oldLabel) oldLabel.style.display = 'none';
       noteInput.parentElement.insertBefore(bar, noteInput);
       noteInput.rows = 3;
-      noteInput.placeholder = '可自由輸入筆記，或點上方按鈕記錄對話：\n我：香港から会いに来たよ！💙\nまりん：えー！ありがとう！また来てね✨';
+      noteInput.placeholder = (typeof window.t === 'function' ? window.t('edit.notePlaceholder') : '可自由輸入筆記，或點上方按鈕記錄對話：\n我：今日現場氣氛超好！💙\n推し：謝謝來玩！✨');
     }
 
     window.insertOshiTalkPrefix = function(role) {
       const noteInput = document.getElementById('cardNoteInput');
       if (!noteInput) return;
-      const memberRaw = (document.getElementById('cardMemberInput')?.value || '遠藤まりん').trim();
-      // 取偶像名字簡稱讓氣泡更親切
-      const shortMember = memberRaw.includes('まりん') ? 'まりん' : memberRaw;
+      const memberRaw = (document.getElementById('cardMemberInput')?.value || '').trim() || (typeof window.t === 'function' ? window.t('binder.unnamed') : '推し');
+      const shortMember = memberRaw;
 
       let prefix = '';
       if (role === 'idol') prefix = `${shortMember}：`;
@@ -2725,7 +2774,7 @@
         ctx.textAlign = 'left';
       }
 
-      // 5. 底部 INSTAX CHEKI MEMORY 簽名銘牌
+      // 5. 底部 CHEKIPOCKET MEMORY 簽名銘牌
       const footerLineY = y + h - Math.round(h * 0.115);
       ctx.strokeStyle = isLightCard ? 'rgba(39,34,40,0.22)' : 'rgba(255,255,255,0.35)';
       ctx.lineWidth = 2.5;
@@ -2737,7 +2786,7 @@
       const plaqueY = footerLineY + Math.round(h * 0.055);
       ctx.fillStyle = textColor;
       ctx.font = `900 ${Math.round(w * 0.025)}px "Inter", "Zen Maru Gothic", sans-serif`;
-      ctx.fillText('INSTAX CHEKI MEMORY', x + pad, plaqueY);
+      ctx.fillText('CHEKIPOCKET MEMORY', x + pad, plaqueY);
 
       ctx.textAlign = 'right';
       ctx.font = `900 ${Math.round(w * 0.042)}px "Zen Maru Gothic", sans-serif`;
@@ -2892,7 +2941,7 @@
       // 4. 底部個人署名銘牌
       const nick = (typeof userOshiProfile !== 'undefined' && userOshiProfile.nickname)
         ? userOshiProfile.nickname
-        : '✨ 香港のトミー (Tommy) ✨';
+        : '✨ ChekiPocket ✨';
       ctx.fillStyle = th.dark ? 'rgba(255,255,255,0.75)' : 'rgba(39,34,40,0.70)';
       ctx.font = '900 24px "Zen Maru Gothic", sans-serif';
       ctx.textAlign = 'center';
@@ -2907,14 +2956,25 @@
     window.downloadShowcaseCard = function() {
       if (!showcaseCurrentDataUrl) return;
       const card = cards.find(c => c.id === inspectingCardId);
+      const fname = `${card?.member || 'Cheki'}_${card?.date || ''}_showcase.jpg`;
+      if (window.ChekiNative?.isNative?.()) {
+        window.ChekiNative.exportOrShareFile({ dataUrl: showcaseCurrentDataUrl, filename: fname, title: fname });
+        return;
+      }
       const a = document.createElement('a');
       a.href = showcaseCurrentDataUrl;
-      a.download = `${card?.member || 'Cheki'}_${card?.date || ''}_正背面分享卡.jpg`;
+      a.download = fname;
       a.click();
     };
 
     window.shareShowcaseCard = async function() {
       if (!showcaseCurrentDataUrl) return;
+      if (window.ChekiNative?.isNative?.()) {
+        const card = cards.find(c => c.id === inspectingCardId);
+        const fname = `${card?.member || 'Cheki'}_${card?.date || ''}_showcase.jpg`;
+        await window.ChekiNative.exportOrShareFile({ dataUrl: showcaseCurrentDataUrl, filename: fname, title: 'ChekiPocket Showcase' });
+        return;
+      }
       const parsed = typeof window.dataUrlToFileSync === 'function'
         ? window.dataUrlToFileSync(showcaseCurrentDataUrl, `Cheki_Showcase_${Date.now()}`)
         : null;

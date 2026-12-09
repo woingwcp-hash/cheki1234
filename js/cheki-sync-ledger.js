@@ -1036,7 +1036,7 @@
     // 💰 應援開支統計帳本模組 (Oshikatsu Expense & Cheki Cost Ledger)
     // =========================================================================
     let oshiBudgetState = {
-      displayCurrency: 'HKD',        // 'HKD' | 'JPY'
+      displayCurrency: (typeof window.ChekiI18n?.getDefaultCurrency === 'function' ? window.ChekiI18n.getDefaultCurrency() : 'HKD'), // 'HKD' | 'JPY'
       jpyPer100ToHkd: 5.10,          // 每 100 日圓兌港幣匯率 (例: 5.10)
       privacyMasked: false,          // 一鍵隱藏金額開關
       autoEstimateUnpriced: true,    // 未填金額相片自動套用預設單價規則
@@ -1846,7 +1846,7 @@
               <input id="exDateInput" type="date" value="${todayStr}" class="px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white text-xs font-black">
             </div>
             <div class="grid grid-cols-2 gap-1.5">
-              <input id="exMemberInput" list="ledgerMemberSuggestions" type="text" placeholder="關聯偶像（選填，如遠藤まりん）" class="px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white text-xs font-bold">
+              <input id="exMemberInput" list="ledgerMemberSuggestions" type="text" placeholder="關聯偶像（選填）" class="px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white text-xs font-bold">
               <input id="exTitleInput" type="text" placeholder="項目備註（例：福岡門票/CD運費）" class="px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white text-xs font-bold">
             </div>
             <div class="flex items-center gap-1.5">
@@ -2159,18 +2159,23 @@
             chunks.push(',"exportedAt":', JSON.stringify(new Date().toISOString()), '}');
 
             const blob = new Blob(chunks, { type: 'application/json;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.style.display = 'none';
-            a.href = url;
-            a.download = `ChekiPocket_Backup_${cards.length}cards_${getLocalDateISO()}.json`;
-            document.body.appendChild(a);
-            a.click();
+            const fname = `ChekiPocket_Backup_${cards.length}cards_${getLocalDateISO()}.json`;
+            if (window.ChekiNative?.isNative?.()) {
+              await window.ChekiNative.exportOrShareFile({ blob, filename: fname, title: fname });
+            } else {
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.style.display = 'none';
+              a.href = url;
+              a.download = fname;
+              document.body.appendChild(a);
+              a.click();
 
-            setTimeout(() => {
-              a.remove();
-              URL.revokeObjectURL(url);
-            }, 60000);
+              setTimeout(() => {
+                a.remove();
+                URL.revokeObjectURL(url);
+              }, 60000);
+            }
 
             const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
             if (typeof window.showChekiToast === 'function') {
@@ -2280,12 +2285,27 @@
       const filtered = getCurrentBinderFilteredList();
       const selCount = binderSelectedIdSet.size;
 
+      const tr = typeof window.t === 'function' ? window.t : (k, vars) => {
+        const fb = {
+          'binder.showingCount': `🎴 目前顯示 ${vars?.count ?? 0} 張拍立得`,
+          'binder.multiSelectBtn': '多選標價 / 改場地日期',
+          'binder.selectedCount': `☑️ 已選 ${vars?.count ?? 0} 張`,
+          'binder.reselectBtn': '↺ 一鍵取消重選',
+          'binder.tapToSelect': '點選卡片打勾',
+          'binder.exitBtn': '✕ 退出',
+          'binder.selectAllFiltered': `☑️ 全選篩選 (${vars?.count ?? 0})`,
+          'binder.selectRange': '↔️ 區間連選',
+          'binder.selectSameDate': '📅 選同日',
+        };
+        return fb[k] || k;
+      };
+
       if (!binderMultiSelectActive) {
         bar.innerHTML = `
           <div class="flex items-center justify-between gap-2 px-1 py-0.5">
-            <span class="text-[11px] font-black text-zinc-500">🎴 目前顯示 ${filtered.length} 張拍立得</span>
+            <span class="text-[11px] font-black text-zinc-500">${escHtml(tr('binder.showingCount', { count: filtered.length }))}</span>
             <button type="button" onclick="toggleBinderMultiSelectMode(true)" class="px-3 py-1.5 rounded-full bg-amber-200 hover:bg-amber-300 neo-btn text-xs font-black text-zinc-900 flex items-center gap-1 active:scale-95 transition">
-              <span>☑️</span><span>多選標價 / 改場地日期</span>
+              <span>☑️</span><span>${escHtml(tr('binder.multiSelectBtn'))}</span>
             </button>
           </div>
         `;
@@ -2296,27 +2316,27 @@
         <div class="neo-box bg-gradient-to-r from-amber-50 via-white to-sky-50 rounded-2xl p-2.5 space-y-2">
           <div class="flex items-center justify-between gap-1.5">
             <div class="flex items-center gap-1.5">
-              <span class="px-2.5 py-0.5 rounded-full bg-cheki-accent text-white text-xs font-black">☑️ 已選 ${selCount} 張</span>
+              <span class="px-2.5 py-0.5 rounded-full bg-cheki-accent text-white text-xs font-black">${escHtml(tr('binder.selectedCount', { count: selCount }))}</span>
               ${selCount > 0 ? `
                 <button type="button" onclick="batchResetAndReselect()" class="px-2.5 py-0.5 rounded-full bg-rose-100 hover:bg-rose-200 border-2 border-cheki-dark text-[11px] font-black text-rose-800 active:scale-95 transition">
-                  ↺ 一鍵取消重選
+                  ${escHtml(tr('binder.reselectBtn'))}
                 </button>
-              ` : `<span class="text-[11px] font-bold text-zinc-500">點選卡片打勾</span>`}
+              ` : `<span class="text-[11px] font-bold text-zinc-500">${escHtml(tr('binder.tapToSelect'))}</span>`}
             </div>
             <button type="button" onclick="toggleBinderMultiSelectMode(false)" class="px-2.5 py-1 rounded-xl bg-zinc-200 hover:bg-zinc-300 border border-cheki-dark text-[11px] font-black text-zinc-800 shrink-0 active:scale-95">
-              ✕ 退出
+              ${escHtml(tr('binder.exitBtn'))}
             </button>
           </div>
 
           <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
             <button type="button" onclick="batchSelectAllFiltered()" class="px-2.5 py-1 rounded-full bg-white border-2 border-cheki-dark text-[10px] font-black text-zinc-800 shrink-0 active:scale-95">
-              ☑️ 全選篩選 (${filtered.length})
+              ${escHtml(tr('binder.selectAllFiltered', { count: filtered.length }))}
             </button>
             <button type="button" onclick="batchSelectRangeBetween()" class="px-2.5 py-1 rounded-full bg-sky-100 border-2 border-cheki-dark text-[10px] font-black text-blue-900 shrink-0 active:scale-95" title="先點首尾兩張卡，再按此鍵連選中間全部相片">
-              ↔️ 區間連選
+              ${escHtml(tr('binder.selectRange'))}
             </button>
             <button type="button" onclick="batchSelectSameDate()" class="px-2.5 py-1 rounded-full bg-pink-100 border-2 border-cheki-dark text-[10px] font-black text-pink-900 shrink-0 active:scale-95">
-              📅 選同日
+              ${escHtml(tr('binder.selectSameDate'))}
             </button>
             <button type="button" onclick="batchSelectMissingVenue()" class="px-2.5 py-1 rounded-full bg-amber-100 border-2 border-cheki-dark text-[10px] font-black text-amber-900 shrink-0 active:scale-95">
               ❓ 選未填場地
@@ -3320,38 +3340,44 @@
         <div onclick="closeTopMoreToolsMenu()" class="absolute inset-0 bg-black/20 backdrop-blur-[1px]"></div>
         <div id="topMoreToolsCard" class="cheki-popover-anim fixed top-16 right-3 w-72 max-w-[calc(100vw-1.5rem)] bg-[#FFF9FB] text-zinc-900 rounded-3xl neo-box p-3 space-y-2.5 shadow-2xl">
           <div class="flex items-center justify-between border-b-2 border-cheki-dark pb-1.5 px-0.5">
-            <span class="text-xs font-black text-zinc-800">🧰 更多應援工具與設定</span>
+            <span data-i18n="more.title" class="text-xs font-black text-zinc-800">🧰 更多應援工具與設定</span>
             <button type="button" onclick="closeTopMoreToolsMenu()" class="w-6 h-6 rounded-full bg-pink-100 border border-cheki-dark text-[11px] font-black leading-none flex items-center justify-center">✕</button>
+          </div>
+
+          <div class="grid grid-cols-3 gap-1.5" id="moreToolsLangSwitcher">
+            <button type="button" data-lang-pill="zh-Hant" onclick="window.setChekiLanguage?.('zh-Hant')" class="py-1 rounded-xl border-2 border-cheki-dark text-[10.5px] font-black transition ${(window.ChekiI18n?.getLang?.() || 'zh-Hant') === 'zh-Hant' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">繁中</button>
+            <button type="button" data-lang-pill="ja" onclick="window.setChekiLanguage?.('ja')" class="py-1 rounded-xl border-2 border-cheki-dark text-[10.5px] font-black transition ${window.ChekiI18n?.getLang?.() === 'ja' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">日本語</button>
+            <button type="button" data-lang-pill="en" onclick="window.setChekiLanguage?.('en')" class="py-1 rounded-xl border-2 border-cheki-dark text-[10.5px] font-black transition ${window.ChekiI18n?.getLang?.() === 'en' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">English</button>
           </div>
 
           <div class="grid grid-cols-2 gap-2">
             <button type="button" onclick="triggerHeaderFoldedTool('theme')" class="p-2.5 rounded-2xl bg-pink-100/90 hover:bg-pink-200/80 neo-btn text-left space-y-0.5 active:scale-95 transition">
               <div class="text-lg leading-none">🎨</div>
-              <div class="font-black text-xs text-zinc-900 pt-0.5">應援主題色</div>
-              <div class="text-[10px] font-bold text-zinc-600 leading-tight">切換色系・深色模式</div>
+              <div data-i18n="more.themeTitle" class="font-black text-xs text-zinc-900 pt-0.5">應援主題色</div>
+              <div data-i18n="more.themeSub" class="text-[10px] font-bold text-zinc-600 leading-tight">切換色系・深色模式</div>
             </button>
 
             <button type="button" onclick="triggerHeaderFoldedTool('gacha')" class="p-2.5 rounded-2xl bg-gradient-to-br from-amber-100 via-pink-100 to-sky-100 neo-btn text-left space-y-0.5 active:scale-95 transition">
               <div class="text-lg leading-none">💫</div>
-              <div class="font-black text-xs text-zinc-900 pt-0.5">幸運抽卡機</div>
-              <div class="text-[10px] font-bold text-zinc-600 leading-tight">每日命定 Cheki 運勢</div>
+              <div data-i18n="more.gachaTitle" class="font-black text-xs text-zinc-900 pt-0.5">幸運抽卡機</div>
+              <div data-i18n="more.gachaSub" class="text-[10px] font-bold text-zinc-600 leading-tight">每日命定相片運勢</div>
             </button>
 
             <button type="button" onclick="triggerHeaderFoldedTool('ledger')" class="p-2.5 rounded-2xl bg-amber-100/90 hover:bg-amber-200/80 neo-btn text-left space-y-0.5 active:scale-95 transition">
               <div class="text-lg leading-none">💰</div>
-              <div class="font-black text-xs text-zinc-900 pt-0.5">應援開支帳本</div>
-              <div class="text-[10px] font-bold text-zinc-600 leading-tight">特典券・門票雙幣記帳</div>
+              <div data-i18n="more.ledgerTitle" class="font-black text-xs text-zinc-900 pt-0.5">應援開支帳本</div>
+              <div data-i18n="more.ledgerSub" class="text-[10px] font-bold text-zinc-600 leading-tight">特典券・門票雙幣記帳</div>
             </button>
 
             <button type="button" onclick="triggerHeaderFoldedTool('backup')" class="p-2.5 rounded-2xl bg-emerald-100/90 hover:bg-emerald-200/80 neo-btn text-left space-y-0.5 relative active:scale-95 transition">
-              <span id="menuBackupWarnBadge" class="hidden absolute top-2 right-2 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-black">未備份</span>
+              <span id="menuBackupWarnBadge" data-i18n="more.unbacked" class="hidden absolute top-2 right-2 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-black">未備份</span>
               <div class="text-lg leading-none">📦</div>
-              <div class="font-black text-xs text-zinc-900 pt-0.5">備份與設定</div>
-              <div class="text-[10px] font-bold text-zinc-600 leading-tight">本機保護・個人檔案</div>
+              <div data-i18n="more.backupTitle" class="font-black text-xs text-zinc-900 pt-0.5">備份與設定</div>
+              <div data-i18n="more.backupSub" class="text-[10px] font-bold text-zinc-600 leading-tight">本機保護・個人檔案</div>
             </button>
           </div>
 
-          <button type="button" id="menuQuickCloudSyncBtn" onclick="triggerHeaderFoldedTool('cloud')" class="w-full py-2 px-3 rounded-2xl bg-gradient-to-r from-sky-400 to-blue-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition">
+          <button type="button" id="menuQuickCloudSyncBtn" data-i18n="more.cloudBtn" onclick="triggerHeaderFoldedTool('cloud')" class="w-full py-2 px-3 rounded-2xl bg-gradient-to-r from-sky-400 to-blue-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition">
             ☁️ Google Drive 雲端增量備份
           </button>
         </div>
@@ -3510,4 +3536,6 @@
     });
 
     window.ChekiBootstrap.register('consolidateTopHeaderLayout', 800, consolidateTopHeaderLayout);
+    if (window.ChekiNative?.init) window.ChekiBootstrap.register('nativeBridge', 810, () => window.ChekiNative.init());
+    if (window.ChekiI18n?.applyDom) window.ChekiBootstrap.register('i18nDomApply', 820, () => window.ChekiI18n.applyDom());
     window.ChekiBootstrap.start();

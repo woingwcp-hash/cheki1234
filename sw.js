@@ -1,13 +1,16 @@
 /* ChekiPocket Offline Service Worker (GitHub Pages & Localhost compatible) */
-const CACHE_NAME = 'chekipocket-offline-v1';
+const CACHE_NAME = 'chekipocket-offline-v2';
 
 const PRECACHE_URLS = [
   './',
   './index.html',
+  './privacy.html',
   './manifest.json',
   './photocard.js',
   './oshi-showcase.js',
+  './js/cheki-i18n.js',
   './js/cheki-core.js',
+  './js/cheki-native-bridge.js',
   './js/cheki-cheer-tags.js',
   './js/cheki-remaster-poster.js',
   './js/cheki-ui-pro.js',

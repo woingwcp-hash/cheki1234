@@ -133,7 +133,7 @@
     const DB_VERSION = 1;
     let db;
     let cards = [];
-    let albums = ['預設相簿', '遠藤まりん', '現場活動'];
+    let albums = ['預設相簿', '本命精選', '現場活動'];
     let currentTab = 'desk';
 
     function getLocalDateISO(d = new Date()) {
@@ -1462,8 +1462,13 @@
     function updateHeaderStats() {
       const favCount = cards.filter(c => c.fav).length;
       const idolList = getIdolCounts();
-      const topIdolText = idolList.length > 0 ? ` · 👑 ${idolList[0].member} (${idolList[0].count}張)` : '';
-      document.getElementById('headerStats').textContent = `總計 ${cards.length} 張 · ★ ${favCount} 最愛${topIdolText}`;
+      const lang = typeof window.ChekiI18n?.getLang === 'function' ? window.ChekiI18n.getLang() : 'zh-Hant';
+      const unit = lang === 'en' ? '' : (lang === 'ja' ? '枚' : '張');
+      const topIdolText = idolList.length > 0 ? ` · 👑 ${idolList[0].member} (${idolList[0].count}${unit})` : '';
+      const baseText = typeof window.t === 'function'
+        ? window.t('header.stats', { count: cards.length, fav: favCount })
+        : `總計 ${cards.length} 張 · ★ ${favCount} 最愛`;
+      document.getElementById('headerStats').textContent = `${baseText}${topIdolText}`;
       const backupCountEl = document.getElementById('backupCountText');
       if (backupCountEl) backupCountEl.textContent = cards.length;
     }
@@ -1804,7 +1809,7 @@
       if (list.length === 0) {
         grid.innerHTML = `
           <div class="col-span-2 text-center py-10 space-y-3">
-            <p class="text-zinc-400 font-bold text-sm">此分類或搜尋條件下尚無拍立得</p>
+            <p class="text-zinc-400 font-bold text-sm">${escHtml(typeof window.t === 'function' ? window.t('binder.emptyFiltered') : '此分類或搜尋條件下尚無拍立得')}</p>
             ${(selectedAlbumFilter !== 'ALL' || selectedMemberFilter !== 'ALL' || favOnlyFilter) ? `<button onclick="selectedAlbumFilter='ALL';selectedMemberFilter='ALL';favOnlyFilter=false;renderBinder();" class="px-4 py-2 rounded-xl bg-blue-100 neo-btn text-xs font-black">🔄 顯示全部相簿與偶像</button>` : ''}
             ${selectedAlbumFilter !== 'ALL' ? `<button onclick="openBatchAlbumPicker('${escJsAttr(selectedAlbumFilter)}')" class="px-4 py-2 rounded-xl bg-cheki-accent text-white neo-btn text-xs font-black">➕ 從現有 Cheki 勾選加入此相簿</button>` : ''}
           </div>
@@ -2875,7 +2880,8 @@ function scatterDeskCards() {
 
     function populateMemberSuggestions() {
       const sugBox = document.getElementById('quickMemberSuggestions');
-      const existingNames = [...new Set(['遠藤まりん', ...cards.map(c => (c.member || '').trim()).filter(Boolean)])];
+      const defaultPref = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.defaultOshi) ? [userOshiProfile.defaultOshi] : [];
+      const existingNames = [...new Set([...defaultPref, ...cards.map(c => (c.member || '').trim()).filter(Boolean)])];
       sugBox.innerHTML = existingNames.map(name => `
         <button type="button" onclick="document.getElementById('cardMemberInput').value='${escJsAttr(name)}'" class="px-2.5 py-0.5 rounded-full bg-pink-100 border border-pink-300 text-[11px] font-bold shrink-0">
           ${escHtml(name)}
@@ -2895,8 +2901,8 @@ function scatterDeskCards() {
       populateMemberSuggestions();
       renderQuickVenuePills();
 
-      document.getElementById('modalTitle').textContent = '✨ 新增拍立得';
-      document.getElementById('cardMemberInput').value = '遠藤まりん';
+      document.getElementById('modalTitle').textContent = typeof window.t === 'function' ? window.t('edit.addTitle') : '✨ 新增拍立得';
+      document.getElementById('cardMemberInput').value = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.defaultOshi) ? userOshiProfile.defaultOshi : '';
       document.getElementById('cardDateInput').value = getLocalDateISO();
       document.getElementById('cardLocationInput').value = '';
       clearEditLocationPin();
@@ -3072,7 +3078,8 @@ function scatterDeskCards() {
           alert('請先拍攝或選擇一張拍立得相片！');
           return false;
         }
-        const member = document.getElementById('cardMemberInput').value.trim() || '遠藤まりん';
+        const fallbackMem = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.defaultOshi) || (typeof window.t === 'function' ? window.t('binder.unnamed') : '未命名');
+        const member = document.getElementById('cardMemberInput').value.trim() || fallbackMem;
         const date = document.getElementById('cardDateInput').value;
         const locationName = document.getElementById('cardLocationInput').value.trim();
         const chosenAlbums = [...editingSelectedAlbums];
@@ -3218,10 +3225,15 @@ function scatterDeskCards() {
         exportedAt: new Date().toISOString()
       });
       const blob = new Blob([data], { type: 'application/json' });
+      const fname = `ChekiPocket_Backup_${getLocalDateISO()}.json`;
+      if (window.ChekiNative?.isNative?.()) {
+        window.ChekiNative.exportOrShareFile({ blob, filename: fname, title: fname });
+        return;
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `ChekiPocket_Backup_${getLocalDateISO()}.json`;
+      a.download = fname;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
@@ -3303,7 +3315,7 @@ function scatterDeskCards() {
               ...raw,
               id: raw.id || (Date.now() + Math.floor(Math.random() * 100000)),
               createdAt: raw.createdAt || Date.now(),
-              member: raw.member || raw.idol || raw.name || '遠藤まりん',
+              member: raw.member || raw.idol || raw.name || (typeof window.t === 'function' ? window.t('binder.unnamed') : '未命名'),
               date: raw.date || getLocalDateISO(),
               locationName: raw.locationName || raw.location || '',
               lat: typeof raw.lat === 'number' ? raw.lat : null,

@@ -3,6 +3,7 @@ module.exports = {
   darkMode: 'class',
   content: [
     './index.html',
+    './privacy.html',
     './photocard.js',
     './oshi-showcase.js',
     './js/**/*.js',

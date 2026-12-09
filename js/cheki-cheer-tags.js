@@ -2,18 +2,18 @@
   let cheerEvents = [
     {
       id: 1,
-      title: '福岡 Live 應援遠征',
-      idol: '遠藤まりん',
-      date: '2026-11-23',
-      location: '福岡 (Fukuoka)',
-      icon: '✈️',
+      title: '週末 Live 應援倒數',
+      idol: '',
+      date: '2027-01-15',
+      location: 'Livehouse',
+      icon: '🎤',
       active: true
     }
   ];
 
   let cheerTopics = [
-    { id: 101, text: '香港から福岡に会いに来たよ！💙 (從香港來福岡見妳了！)', done: false },
-    { id: 102, text: '📸 一齊影 トミーポーズ (T Pose) 同 犬のポーズ 🐶', done: false }
+    { id: 101, text: '今日のライブ最高だったよ！✨ (今天的演出超棒！)', done: false },
+    { id: 102, text: '🫶 一齊影愛心 Pose / 犬のポーズ 🐶', done: false }
   ];
 
   let selectedCdIcon = '✈️';
@@ -302,7 +302,7 @@ function switchCheerModalTab(mode) {
     if (show) {
       editingCheerEventId = null;
       if (document.getElementById('cdTitleInput')) document.getElementById('cdTitleInput').value = '';
-      if (document.getElementById('cdIdolInput')) document.getElementById('cdIdolInput').value = '遠藤まりん';
+      if (document.getElementById('cdIdolInput')) document.getElementById('cdIdolInput').value = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.defaultOshi) || '';
       if (document.getElementById('cdDateInput')) document.getElementById('cdDateInput').value = getLocalDateISO();
       if (document.getElementById('cdLocInput')) document.getElementById('cdLocInput').value = '';
       selectCdIcon('✈️');
@@ -321,7 +321,7 @@ function switchCheerModalTab(mode) {
 
   function saveCountdownEvent() {
     const title = (document.getElementById('cdTitleInput')?.value || '').trim();
-    const idol = (document.getElementById('cdIdolInput')?.value || '').trim() || '遠藤まりん';
+    const idol = (document.getElementById('cdIdolInput')?.value || '').trim() || (typeof userOshiProfile !== 'undefined' && userOshiProfile?.defaultOshi) || (typeof window.t === 'function' ? window.t('binder.unnamed') : '未命名');
     const date = document.getElementById('cdDateInput')?.value;
     const location = (document.getElementById('cdLocInput')?.value || '').trim();
 
@@ -467,7 +467,12 @@ function switchCheerModalTab(mode) {
     let batchTagSelectedCardIds = new Set();
 
     function getAllChekiTagOptions() {
-      return [...DEFAULT_CHEKI_TAGS, ...customChekiTags];
+      const tr = typeof window.t === 'function' ? window.t : null;
+      const localizedDefaults = DEFAULT_CHEKI_TAGS.map(tag => ({
+        ...tag,
+        label: tr ? tr(`tag.${tag.id}`) : tag.label
+      }));
+      return [...localizedDefaults, ...customChekiTags];
     }
 
     function loadCustomTagsFromDB() {
@@ -632,7 +637,7 @@ function switchCheerModalTab(mode) {
             </div>
 
             <div class="flex items-center justify-between gap-1.5 mb-2">
-              <input id="batchTagSearchInput" type="text" placeholder="搜尋偶像名稱 (如：遠藤まりん) 或筆記..." oninput="renderBatchTagCardsGrid()" class="flex-1 px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-bold bg-white">
+              <input id="batchTagSearchInput" type="text" placeholder="搜尋偶像名稱或筆記..." oninput="renderBatchTagCardsGrid()" class="flex-1 px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-bold bg-white">
               <button type="button" onclick="batchTagSelectAllVisible(true)" class="px-2.5 py-1.5 rounded-xl bg-blue-100 neo-btn text-[11px] font-black shrink-0">全選</button>
               <button type="button" onclick="batchTagSelectAllVisible(false)" class="px-2 py-1.5 rounded-xl bg-white neo-btn text-[11px] font-black shrink-0">全取消</button>
             </div>
@@ -776,7 +781,8 @@ function switchCheerModalTab(mode) {
           localStorage.setItem('cheki_fast_custom_tags', JSON.stringify(customChekiTags));
         }
         if (Array.isArray(cards) && cards.length > 0) {
-          const members = [...new Set(['遠藤まりん', ...cards.map(c => (c.member || '').trim()).filter(Boolean)])];
+          const defaultPref = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.defaultOshi) ? [userOshiProfile.defaultOshi] : [];
+          const members = [...new Set([...defaultPref, ...cards.map(c => (c.member || '').trim()).filter(Boolean)])];
           localStorage.setItem('cheki_fast_members', JSON.stringify(members));
         }
       } catch (_) {}
@@ -818,8 +824,9 @@ function switchCheerModalTab(mode) {
         if (!sugBox) return;
         let cachedMembers = [];
         try { cachedMembers = JSON.parse(localStorage.getItem('cheki_fast_members') || '[]'); } catch (_) {}
+        const defaultPref = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.defaultOshi) ? [userOshiProfile.defaultOshi] : [];
         const existingNames = [...new Set([
-          '遠藤まりん',
+          ...defaultPref,
           ...cards.map(c => (c.member || '').trim()).filter(Boolean),
           ...cachedMembers
         ])];
@@ -1247,7 +1254,7 @@ function switchCheerModalTab(mode) {
         });
       }
 
-      // 3. 每次打開大圖預覽時，自動更新頂部張數進度 (例如：遠藤まりん (1/108))
+      // 3. 每次打開大圖預覽時，自動更新頂部張數進度 (例如：成員名稱 (1/108))
       const origOpenInspect = window.openInspectModal;
       if (typeof origOpenInspect === 'function' && !origOpenInspect._wrappedForSwipe) {
         window.openInspectModal = function(id) {
@@ -1272,7 +1279,7 @@ function switchCheerModalTab(mode) {
       }
 
       // 1. 先備份目前呢張相嘅所有「同場設定」
-      const keptMember = (document.getElementById('cardMemberInput')?.value || '').trim() || '遠藤まりん';
+      const keptMember = (document.getElementById('cardMemberInput')?.value || '').trim() || ((typeof userOshiProfile !== 'undefined' && userOshiProfile?.defaultOshi) || '');
       const keptDate = document.getElementById('cardDateInput')?.value || '';
       const keptLocation = (document.getElementById('cardLocationInput')?.value || '').trim();
       const keptLat = editingLat;

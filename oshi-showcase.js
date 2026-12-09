@@ -39,7 +39,7 @@ window.OshiShowcase = {
           <button type="button" onclick="OshiShowcase.closeModal()" class="absolute top-3.5 right-3.5 w-9 h-9 rounded-full bg-white/15 border border-white/30 font-black text-base text-white active:scale-95">✕</button>
 
           <div class="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400 text-zinc-950 font-black text-xs shadow">
-            <span>👑</span><span id="oshiModalBadge">No.1 最推し · ONLY ONE</span>
+            <span>👑</span><span id="oshiModalBadge">${typeof window.t === 'function' ? window.t('showcase.modalTitle') : 'No.1 最推し · ONLY ONE'}</span>
           </div>
 
           <h2 id="oshiModalName" class="font-black text-3xl tracking-wide text-white drop-shadow"></h2>

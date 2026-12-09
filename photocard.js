@@ -83,6 +83,10 @@ window.PCApp = {
   },
 
   triggerBlobDownload(blob, filename) {
+    if (window.ChekiNative?.isNative?.()) {
+      window.ChekiNative.exportOrShareFile({ blob, filename, title: filename });
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.style.display = 'none';
@@ -456,7 +460,7 @@ window.PCApp = {
           <div class="space-y-2.5 text-xs">
             <div>
               <label class="font-black block mb-1">✨ 系列名稱</label>
-              <input id="pcNewTitle" type="text" placeholder="例：MORE STAR 2026 和服小卡" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark font-bold bg-white">
+              <input id="pcNewTitle" type="text" placeholder="例：2026 Live Tour 小卡系列" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark font-bold bg-white">
             </div>
             <div class="grid grid-cols-3 gap-2">
               <div>
@@ -478,7 +482,7 @@ window.PCApp = {
             </div>
             <div>
               <label class="font-black block mb-1">👑 成員名單（選填，用逗號或換行分隔）</label>
-              <textarea id="pcNewMembers" rows="3" placeholder="例：遠藤まりん, 成員B, 成員C...（留空可之後改）" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark font-bold bg-white"></textarea>
+              <textarea id="pcNewMembers" rows="3" placeholder="例：成員A, 成員B, 成員C...（留空可之後改）" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark font-bold bg-white"></textarea>
             </div>
           </div>
           <button type="button" onclick="PCApp.confirmCreateSeries()" class="w-full py-3 rounded-2xl bg-cheki-accent text-white neo-btn font-black text-xs active:scale-95">🚀 建立圖鑑格</button>
@@ -549,7 +553,7 @@ window.PCApp = {
       btn.id = 'topPcModeSwitchBtn';
       btn.onclick = () => this.toggleMode();
       btn.className = 'px-2.5 h-9 rounded-2xl bg-gradient-to-r from-indigo-500 to-pink-500 text-white neo-btn font-black text-[11px] flex items-center gap-1 shrink-0 active:scale-95 transition';
-      btn.innerHTML = '🃏 小卡';
+      btn.innerHTML = typeof window.t === 'function' ? window.t('header.modeCards') : '🃏 小卡';
       rightBox.insertBefore(btn, rightBox.firstElementChild);
     }
 
@@ -656,7 +660,7 @@ window.PCApp = {
     }
 
     if (topBtn) {
-      topBtn.innerHTML = isPc ? '📸 拍立得' : '🃏 小卡';
+      topBtn.innerHTML = isPc ? (typeof window.t === 'function' ? window.t('header.modeCheki') : '📸 拍立得') : (typeof window.t === 'function' ? window.t('header.modeCards') : '🃏 小卡');
       topBtn.className = isPc
         ? 'px-2.5 h-9 rounded-2xl bg-amber-300 text-zinc-950 neo-btn font-black text-[11px] flex items-center gap-1 shrink-0 active:scale-95 transition'
         : 'px-2.5 h-9 rounded-2xl bg-gradient-to-r from-indigo-500 to-pink-500 text-white neo-btn font-black text-[11px] flex items-center gap-1 shrink-0 active:scale-95 transition';
@@ -911,23 +915,23 @@ window.PCApp = {
           <select onchange="PCApp.selectSeries(this.value)" class="pc-series-select px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white font-black text-xs text-zinc-900">
             ${this.state.seriesList.map(it => `<option value="${this.esc(it.id)}" ${it.id === s.id ? 'selected' : ''}>🃏 ${this.esc(it.title)} (${it.slots.filter(x => x.qty > 0).length}/${it.slots.length})</option>`).join('')}
           </select>
-          <button type="button" onclick="PCApp.openCreateModal()" class="px-2.5 py-1.5 rounded-xl bg-cheki-accent text-white neo-btn font-black text-xs shrink-0 active:scale-95">＋新系列</button>
+          <button type="button" onclick="PCApp.openCreateModal()" class="px-2.5 py-1.5 rounded-xl bg-cheki-accent text-white neo-btn font-black text-xs shrink-0 active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.newSeriesBtn') : '＋新系列')}</button>
           <button type="button" onclick="PCApp.openEditSeriesModal()" class="px-2 py-1.5 rounded-xl bg-amber-100 border-2 border-cheki-dark font-black text-xs text-zinc-900 shrink-0 active:scale-95" title="編輯系列">✏️</button>
           <button type="button" onclick="PCApp.deleteActiveSeries()" class="pc-dark-surface-btn px-2 py-1.5 rounded-xl bg-zinc-100 border-2 border-cheki-dark font-black text-xs text-rose-600 shrink-0 active:scale-95" title="刪除系列">🗑️</button>
         </div>
 
         <div class="w-full space-y-1.5">
           <div class="grid grid-cols-2 gap-1.5 w-full">
-            <button type="button" onclick="PCApp.openSlicerModal()" class="py-1.5 px-2 rounded-xl bg-sky-200 hover:bg-sky-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">✂️ 預覽圖切格墊底</button>
+            <button type="button" onclick="PCApp.openSlicerModal()" class="py-1.5 px-2 rounded-xl bg-sky-200 hover:bg-sky-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.slicerBtn') : '✂️ 預覽圖切格墊底')}</button>
             <div class="flex items-center gap-1 min-w-0">
-              <button type="button" onclick="PCApp.triggerSeriesBackUpload()" class="flex-1 min-w-0 py-1.5 px-2 rounded-xl ${s.backImage ? 'bg-emerald-200' : 'bg-amber-200'} neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${s.backImage ? '✅ 更換共用卡背' : '🎴 設定共用卡背'}</button>
+              <button type="button" onclick="PCApp.triggerSeriesBackUpload()" class="flex-1 min-w-0 py-1.5 px-2 rounded-xl ${s.backImage ? 'bg-emerald-200' : 'bg-amber-200'} neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${s.backImage ? '✅ 更換共用卡背' : this.esc(typeof window.t === 'function' ? window.t('pc.sharedBackBtn') : '🎴 設定共用卡背')}</button>
               ${s.backImage ? `<button type="button" id="pcClearSeriesBackBtn" onclick="PCApp.clearSeriesBackImage()" class="py-1.5 px-2 rounded-xl bg-rose-100 hover:bg-rose-200 border-2 border-cheki-dark font-black text-[11px] text-rose-700 shrink-0 active:scale-95" title="移除系列共用卡背">🗑️</button>` : ''}
             </div>
           </div>
           <div class="grid grid-cols-3 gap-1.5 w-full">
-            <button type="button" onclick="PCApp.openDownloadCenter()" class="py-1.5 px-1.5 rounded-xl bg-indigo-200 hover:bg-indigo-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">⬇️ 下載圖鑑</button>
-            <button type="button" onclick="PCApp.openTradeSheetModal()" class="py-1.5 px-1.5 rounded-xl bg-pink-200 hover:bg-pink-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">🔁 譲/求換卡</button>
-            <button type="button" onclick="PCApp.openPcBackupModal()" class="pc-dark-surface-btn py-1.5 px-1.5 rounded-xl bg-white hover:bg-zinc-100 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">💾 備份同步</button>
+            <button type="button" onclick="PCApp.openDownloadCenter()" class="py-1.5 px-1.5 rounded-xl bg-indigo-200 hover:bg-indigo-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.posterBtn') : '🖼️ 下載圖鑑')}</button>
+            <button type="button" onclick="PCApp.openTradeSheetModal()" class="py-1.5 px-1.5 rounded-xl bg-pink-200 hover:bg-pink-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.tradeBtn') : '🔁 讓/求換卡')}</button>
+            <button type="button" onclick="PCApp.openPcBackupModal()" class="pc-dark-surface-btn py-1.5 px-1.5 rounded-xl bg-white hover:bg-zinc-100 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.backupBtn') : '💾 備份同步')}</button>
           </div>
         </div>
 
@@ -942,7 +946,7 @@ window.PCApp = {
         </div>
 
         <div class="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
-          ${[['ALL', '🗂️ 全部'], ['OWNED', '✨ 已擁有'], ['MISSING', '🔒 未點亮'], ['TRADE', '🔁 複數/求換']].map(([k, lab]) => `
+          ${[['ALL', typeof window.t === 'function' ? window.t('pc.filterAll') : '📁 全部'], ['OWNED', typeof window.t === 'function' ? window.t('pc.filterOwned') : '✨ 已擁有'], ['MISSING', typeof window.t === 'function' ? window.t('pc.filterMissing') : '🔒 未點亮'], ['TRADE', typeof window.t === 'function' ? window.t('pc.filterDup') : '🔁 複數/求換']].map(([k, lab]) => `
             <button type="button" onclick="PCApp.setFilter('${k}')" class="pc-filter-pill px-2.5 py-1 rounded-full border-2 border-cheki-dark text-[10px] font-black shrink-0 ${this.state.filter === k ? 'pc-filter-pill-active bg-indigo-600 text-white' : 'bg-white text-zinc-700'}">${lab}</button>
           `).join('')}
         </div>
@@ -4107,6 +4111,16 @@ Object.assign(PCApp, {
 
       // iOS Safari 嚴格要求在點擊當下「零 await」內同步觸發 navigator.share()，否則 user activation 會即時失效！
       const copiedSync = this.copyTextSync(preset.appPrompt);
+      if (window.ChekiNative?.isNative?.()) {
+        if (!copiedSync) await this.copyTextReliable(preset.appPrompt);
+        const ok = await window.ChekiNative.exportOrShareFile({
+          dataUrl: this.aiState.beforeDataUrl,
+          filename: `${baseName}_for_Gemini.jpg`,
+          title: 'Gemini Photocard Remaster',
+          text: preset.appPrompt,
+        });
+        if (ok) return;
+      }
       const syncParsed = this.dataUrlToShareFileSync(this.aiState.beforeDataUrl, baseName);
 
       if (syncParsed && typeof navigator.share === 'function') {
@@ -4601,6 +4615,10 @@ Object.assign(PCApp, {
       const s = this.getActiveSeries(), cv = document.getElementById('pcShowcasePosterCanvas');
       if (!s || !cv) return;
       const fname = `${this.safeFileName(s.title)}_圖鑑收藏海報_${this.localDateStr()}.png`;
+      if (shareMode && window.ChekiNative?.isNative?.()) {
+        window.ChekiNative.exportOrShareFile({ dataUrl: cv.toDataURL('image/png'), filename: fname, title: `${s.title}` });
+        return;
+      }
       if (shareMode && typeof navigator.share === 'function') {
         const parsed = this.dataUrlToShareFileSync(cv.toDataURL('image/png'), fname.replace(/\.png$/i, ''));
         if (parsed && this.safeCanShare({ files: [parsed.file] })) {
@@ -4765,6 +4783,10 @@ Object.assign(PCApp, {
       const s = this.getActiveSeries(), cv = document.getElementById('pcTradeCanvas');
       if (!s || !cv) return;
       const fname = `${this.safeFileName(s.title)}_換卡一覽_${this.localDateStr()}.png`;
+      if (shareMode && window.ChekiNative?.isNative?.()) {
+        window.ChekiNative.exportOrShareFile({ dataUrl: cv.toDataURL('image/png'), filename: fname, title: `${s.title}` });
+        return;
+      }
       if (shareMode && typeof navigator.share === 'function') {
         const parsed = this.dataUrlToShareFileSync(cv.toDataURL('image/png'), fname.replace(/\.png$/i, ''));
         if (parsed && this.safeCanShare({ files: [parsed.file] })) {
@@ -4818,6 +4840,10 @@ Object.assign(PCApp, {
 
     openGoogleAuthSettingsFromPc() {
       document.getElementById('pcBackupModal')?.classList.add('hidden');
+      if (window.ChekiNative?.isNativeAndroid?.()) {
+        alert(typeof window.t === 'function' ? window.t('native.cloudV11Msg') : 'Android v1.0 請使用本機 JSON 備份');
+        return;
+      }
       if (typeof window.openCloudSyncModal === 'function') {
         window.openCloudSyncModal();
         const cfgBox = document.getElementById('gdriveClientConfigBox');

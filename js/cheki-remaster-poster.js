@@ -325,7 +325,7 @@
         }
       }
 
-      // 3. 尋找頂部邊界 boxTop（強制要求下方持續為相片內部，100% 過濾「香港のトミー」手寫筆畫！）
+      // 3. 尋找頂部邊界 boxTop（強制要求下方持續為相片內部，100% 過濾底部白邊手寫簽名筆畫！）
       let boxTop = Math.round(h * 0.104), bestTopVotes = -1;
       const scanX0 = boxLeft + Math.max(4, Math.round((boxRight - boxLeft) * 0.04));
       const scanX1 = boxRight - Math.max(4, Math.round((boxRight - boxLeft) * 0.04));
@@ -347,7 +347,7 @@
           const belowSat = getSat(x, y + 3);
           const drop = aboveL - belowL;
 
-          // 關鍵防手寫字檢查：檢查往下 15px 與 30px 處是否又變回白紙 (若變回白紙代表只係穿過「香港のトミー」字體！)
+          // 關鍵防手寫字檢查：檢查往下 15px 與 30px 處是否又變回白紙 (若變回白紙代表只係穿過白邊簽名字體！)
           const deep1L = getLum(x, Math.min(h - 1, y + Math.round(deepDistY * 0.65)));
           const deep2L = getLum(x, Math.min(h - 1, y + deepDistY));
           const deep1Sat = getSat(x, Math.min(h - 1, y + Math.round(deepDistY * 0.65)));
@@ -1098,10 +1098,11 @@
       }
 
       if (subNav) {
+        const tr = (k, fb) => (typeof window.t === 'function' ? window.t(k) : fb);
         const subTabs = [
-          { id: 'idol', label: '👑 偶像排行' },
-          { id: 'tags', label: '🏷️ 類型標籤' },
-          { id: 'activity', label: '🔥 參戰足跡' }
+          { id: 'idol', label: tr('stats.subIdol', '👑 偶像排行') },
+          { id: 'tags', label: tr('stats.subTags', '🏷️ 類型標籤') },
+          { id: 'activity', label: tr('stats.subActivity', '🔥 參戰足跡') }
         ];
         subNav.innerHTML = subTabs.map(t => {
           const active = currentStatsSubTab === t.id;
@@ -1980,14 +1981,25 @@
     window.downloadChekiPoster = function() {
       if (!posterCurrentDataUrl) return;
       const title = (document.getElementById('posterTitleInput')?.value || 'Cheki_Grid').replace(/[\\/:*?"<>|\s]+/g, '_');
+      const fname = `${title}_${getLocalDateISO()}.jpg`;
+      if (window.ChekiNative?.isNative?.()) {
+        window.ChekiNative.exportOrShareFile({ dataUrl: posterCurrentDataUrl, filename: fname, title: fname });
+        return;
+      }
       const a = document.createElement('a');
       a.href = posterCurrentDataUrl;
-      a.download = `${title}_${getLocalDateISO()}.jpg`;
+      a.download = fname;
       a.click();
     };
 
     window.shareChekiPoster = async function() {
       if (!posterCurrentDataUrl) return;
+      if (window.ChekiNative?.isNative?.()) {
+        const title = document.getElementById('posterTitleInput')?.value || 'ChekiPocket Poster';
+        const fname = `${title.replace(/[\\/:*?"<>|\s]+/g, '_')}_${getLocalDateISO()}.jpg`;
+        await window.ChekiNative.exportOrShareFile({ dataUrl: posterCurrentDataUrl, filename: fname, title });
+        return;
+      }
       const parsed = typeof window.dataUrlToFileSync === 'function'
         ? window.dataUrlToFileSync(posterCurrentDataUrl, `ChekiPocket_${Date.now()}`)
         : null;
@@ -2017,7 +2029,7 @@
             btn.id = 'binderPosterQuickBtn';
             btn.onclick = () => window.openChekiPosterModal(getFilteredCards());
             btn.className = 'px-2.5 py-1.5 rounded-full bg-emerald-300 text-cheki-dark neo-btn text-xs font-black shrink-0';
-            btn.innerHTML = '🖼️ 海報';
+            btn.innerHTML = typeof window.t === 'function' ? window.t('binder.posterBtn') : '🖼️ 海報';
             btn.title = '將目前篩選的 Cheki 一鍵合成戰利品海報';
             favBtn.parentElement.appendChild(btn);
           }
@@ -2266,7 +2278,7 @@
 
       tagBar.innerHTML = `
         <button type="button" onclick="selectBinderTagDirect('ALL')" class="px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-cheki-dark shrink-0 transition ${curTag === 'ALL' ? 'bg-pink-500 text-white' : 'bg-pink-50 text-zinc-700'}">
-          🏷️ 全部類型 (${basePool.length})
+          ${escHtml(typeof window.t === 'function' ? window.t('tag.all') : '🏷️ 全部類型')} (${basePool.length})
         </button>
       ` + allOpts.map(opt => {
         const cnt = basePool.filter(c => Array.isArray(c.chekiTags) && c.chekiTags.includes(opt.id)).length;
@@ -2422,6 +2434,18 @@
       }
 
       const copiedSync = window.copyTextWithoutConsumingShareGesture(CHEKI_AI_PROMPT);
+      if (window.ChekiNative?.isNative?.()) {
+        if (!copiedSync && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(CHEKI_AI_PROMPT).catch(() => {});
+        }
+        const okNative = await window.ChekiNative.exportOrShareFile({
+          dataUrl: imgSrc,
+          filename: `Cheki_For_Gemini_${Date.now()}.jpg`,
+          title: 'Cheki AI Remaster',
+          text: CHEKI_AI_PROMPT,
+        });
+        if (okNative) return;
+      }
       const parsed = window.dataUrlToFileSync(imgSrc, `Cheki_For_Gemini_${Date.now()}`);
 
       if (parsed && typeof navigator.share === 'function') {
@@ -2714,9 +2738,9 @@
 
       const setsListHtml = chekiSets.length === 0 ? `
         <div class="text-center py-4 bg-pink-50/60 rounded-xl border-2 border-dashed border-pink-300 space-y-2">
-          <p class="text-xs font-black text-zinc-600">尚未建立連拍套組（例如：T-O-M-M-Y 字母五連拍 ✨）</p>
+          <p class="text-xs font-black text-zinc-600">尚未建立連拍套組（例如：S-M-I-L-E 字母五連拍 ✨）</p>
           <div class="flex justify-center gap-1.5 flex-wrap px-2">
-            <button type="button" onclick="createPresetChekiSet('TOMMY')" class="px-3 py-1 rounded-xl bg-blue-500 text-white neo-btn text-[11px] font-black">+ 一鍵建立「T-O-M-M-Y」5連拍</button>
+            <button type="button" onclick="createPresetChekiSet('SMILE')" class="px-3 py-1 rounded-xl bg-blue-500 text-white neo-btn text-[11px] font-black">+ 一鍵建立「S-M-I-L-E」5連拍</button>
             <button type="button" onclick="openCreateSetModal()" class="px-3 py-1 rounded-xl bg-white neo-btn text-[11px] font-black">+ 自訂套組</button>
           </div>
         </div>
@@ -2806,19 +2830,19 @@
             <div class="space-y-1.5">
               <p class="text-[11px] font-black text-zinc-600">⚡ 一鍵套用熱門連拍範本：</p>
               <div class="grid grid-cols-2 gap-1.5">
-                <button type="button" onclick="fillSetTemplate('🔤 T-O-M-M-Y 專屬連拍', 'T, O, M, M, Y')" class="py-1.5 px-2 rounded-xl bg-blue-100 border border-cheki-dark text-[11px] font-black text-blue-900">🔤 T-O-M-M-Y (5格)</button>
+                <button type="button" onclick="fillSetTemplate('🔤 S-M-I-L-E 五連拍', 'S, M, I, L, E')" class="py-1.5 px-2 rounded-xl bg-blue-100 border border-cheki-dark text-[11px] font-black text-blue-900">🔤 S-M-I-L-E (5格)</button>
                 <button type="button" onclick="fillSetTemplate('💖 L-O-V-E 愛心連拍', 'L, O, V, E')" class="py-1.5 px-2 rounded-xl bg-pink-100 border border-cheki-dark text-[11px] font-black text-pink-900">💖 L-O-V-E (4格)</button>
-                <button type="button" onclick="fillSetTemplate('🌟 大特典會成員收集', 'まりん, ゆな, むね, けいな, あみ, なな花')" class="py-1.5 px-2 rounded-xl bg-amber-100 border border-cheki-dark text-[11px] font-black text-amber-900">🌟 成員收集 (6格)</button>
+                <button type="button" onclick="fillSetTemplate('🌟 大特典會成員收集', '成員A, 成員B, 成員C, 成員D')" class="py-1.5 px-2 rounded-xl bg-amber-100 border border-cheki-dark text-[11px] font-black text-amber-900">🌟 成員收集 (4格)</button>
                 <button type="button" onclick="fillSetTemplate('👗 主題衣裝三連拍', '全身, 半身, 特寫')" class="py-1.5 px-2 rounded-xl bg-emerald-100 border border-cheki-dark text-[11px] font-black text-emerald-900">👗 衣裝三連拍 (3格)</button>
               </div>
             </div>
             <div>
               <label class="text-xs font-black block mb-1">套組名稱 *</label>
-              <input id="newSetTitleInput" type="text" placeholder="例：🔤 T-O-M-M-Y 專屬連拍" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark text-xs font-bold">
+              <input id="newSetTitleInput" type="text" placeholder="例：🔤 S-M-I-L-E 五連拍" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark text-xs font-bold">
             </div>
             <div>
               <label class="text-xs font-black block mb-1">各格標籤（用逗號分隔，決定格數與順序）*</label>
-              <input id="newSetSlotsInput" type="text" value="T, O, M, M, Y" placeholder="例：T, O, M, M, Y 或 1, 2, 3, 4" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark text-xs font-bold">
+              <input id="newSetSlotsInput" type="text" value="S, M, I, L, E" placeholder="例：S, M, I, L, E 或 1, 2, 3, 4" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark text-xs font-bold">
             </div>
             <button type="button" onclick="confirmCreateChekiSet()" class="w-full py-2.5 rounded-2xl bg-cheki-accent text-white neo-btn font-black text-xs">✨ 立即建立套組</button>
           </div>
@@ -2861,8 +2885,8 @@
 
     window.openCreateSetModal = function() {
       ensureSetAndMilestoneModalsExist();
-      document.getElementById('newSetTitleInput').value = '🔤 T-O-M-M-Y 專屬連拍';
-      document.getElementById('newSetSlotsInput').value = 'T, O, M, M, Y';
+      document.getElementById('newSetTitleInput').value = '🔤 S-M-I-L-E 五連拍';
+      document.getElementById('newSetSlotsInput').value = 'S, M, I, L, E';
       document.getElementById('createChekiSetModal').classList.remove('hidden');
     };
 
@@ -2873,11 +2897,11 @@
 
     window.createPresetChekiSet = function(type) {
       ensureSetAndMilestoneModalsExist();
-      if (type === 'TOMMY') {
+      if (type === 'SMILE') {
         chekiSets.unshift({
           id: 'set_' + Date.now(),
-          title: '🔤 T-O-M-M-Y 專屬連拍套組',
-          slots: ['T', 'O', 'M', 'M', 'Y'].map(lbl => ({ label: lbl, cardId: null })),
+          title: '🔤 S-M-I-L-E 五連拍套組',
+          slots: ['S', 'M', 'I', 'L', 'E'].map(lbl => ({ label: lbl, cardId: null })),
           createdAt: Date.now()
         });
         saveChekiSetsToDB();
@@ -3026,7 +3050,7 @@
           ctx.drawImage(img, x + Math.round((cellW - dw) / 2), y + 14 + Math.round((cellH - 80 - dh) / 2), dw, dh);
         }
 
-        // 底部印上套組字母或格數標籤 (如 T / O / M / M / Y)
+        // 底部印上套組字母或格數標籤
         ctx.fillStyle = '#272228';
         ctx.font = '900 34px "Zen Maru Gothic", sans-serif';
         ctx.textAlign = 'center';
@@ -3034,9 +3058,15 @@
         ctx.textAlign = 'left';
       });
 
+      const bannerUrl = canvas.toDataURL('image/jpeg', 0.96);
+      const bannerName = `${set.title.replace(/\s+/g, '_')}_連拍套組.jpg`;
+      if (window.ChekiNative?.isNative?.()) {
+        window.ChekiNative.exportOrShareFile({ dataUrl: bannerUrl, filename: bannerName, title: set.title });
+        return;
+      }
       const a = document.createElement('a');
-      a.href = canvas.toDataURL('image/jpeg', 0.96);
-      a.download = `${set.title.replace(/\s+/g, '_')}_連拍套組.jpg`;
+      a.href = bannerUrl;
+      a.download = bannerName;
       a.click();
     };
 
@@ -3047,7 +3077,7 @@
 
       const total = cards.length;
       const idolList = typeof getIdolCounts === 'function' ? getIdolCounts() : [];
-      const topIdol = idolList[0] || { member: '遠藤まりん', count: 0 };
+      const topIdol = idolList[0] || { member: (typeof window.t === 'function' ? window.t('binder.unnamed') : '未命名'), count: 0 };
 
       // 按拍攝日期與建立時間由舊到新排序，自動找出「第 1 張、第 50 張、第 100 張、第 200 張、第 300 張」紀念卡！
       const chronological = [...cards].sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999') || ((a.createdAt || 0) - (b.createdAt || 0)));

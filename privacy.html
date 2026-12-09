@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#FF5C8A">
+  <title>ChekiPocket - Privacy Policy / 私隱權政策 / プライバシーポリシー</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg">
+  <link rel="stylesheet" href="./assets/tailwind.css">
+  <style>
+    body {
+      background-color: #FFF7F9;
+      color: #272228;
+      font-family: "Hiragino Maru Gothic ProN", "PingFang TC", "Noto Sans TC", "Noto Sans JP", system-ui, -apple-system, sans-serif;
+    }
+    .neo-box { border: 2.5px solid #272228; box-shadow: 3px 3px 0px #272228; }
+    .neo-btn { border: 2px solid #272228; box-shadow: 2px 2px 0px #272228; }
+  </style>
+</head>
+<body class="min-h-screen py-6 px-4">
+  <div class="max-w-2xl mx-auto space-y-4">
+    <header class="neo-box bg-white rounded-3xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <img src="./assets/icon.svg" alt="ChekiPocket" class="w-12 h-12 rounded-2xl border-2 border-cheki-dark bg-[#FFF7F9] shrink-0">
+        <div>
+          <h1 class="font-black text-xl tracking-tight text-cheki-dark">ChekiPocket</h1>
+          <p id="ppSubtitle" class="text-xs font-bold text-zinc-500">Privacy Policy & Data Safety Disclosure</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5" role="group" aria-label="Language">
+        <button type="button" data-pp-lang="zh-Hant" onclick="setPrivacyLang('zh-Hant')" class="px-3 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-black bg-cheki-accent text-white">繁體中文</button>
+        <button type="button" data-pp-lang="ja" onclick="setPrivacyLang('ja')" class="px-3 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-black bg-white text-zinc-800">日本語</button>
+        <button type="button" data-pp-lang="en" onclick="setPrivacyLang('en')" class="px-3 py-1.5 rounded-xl border-2 border-cheki-dark text-xs font-black bg-white text-zinc-800">English</button>
+      </div>
+    </header>
+
+    <main id="ppContent" class="neo-box bg-white rounded-3xl p-5 sm:p-6 space-y-4 text-sm leading-relaxed text-zinc-700 font-medium"></main>
+
+    <footer class="text-center text-xs font-bold text-zinc-500 py-2 space-y-1">
+      <p><a href="./index.html" class="text-cheki-accent underline font-black">← ChekiPocket App</a></p>
+      <p>Contact: <a href="mailto:support@chekipocket.app" class="underline text-zinc-700">support@chekipocket.app</a></p>
+    </footer>
+  </div>
+
+  <script>
+    const PRIVACY_PACKS = {
+      'zh-Hant': {
+        langAttr: 'zh-HK',
+        sub: '私隱權與資料安全政策 (Privacy Policy)',
+        html: `
+          <div class="flex flex-wrap justify-between gap-2 pb-2 border-b-2 border-pink-100 text-xs font-bold text-zinc-500">
+            <span>適用應用程式：<strong>ChekiPocket (com.chekipocket.app)</strong></span>
+            <span>最後更新日期：2026 年 12 月 9 日</span>
+          </div>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">1. 概覽與「零開發者收集」原則</h2>
+            <p>ChekiPocket（下稱「本應用程式」）為一款以<strong>本機離線優先</strong>為原則設計的個人拍立得相片、小卡圖鑑與應援紀錄整理工具。我們不設任何開發者專屬後端伺服器，亦<strong>不會收集、追蹤、出售或分享</strong>您的個人身份資料或相片內容。</p>
+            <p>本應用程式 v1.0 為免費發佈版本，<strong>不含第三方廣告 SDK、不含行為分析追蹤 SDK</strong>。</p>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">2. 本機資料儲存與備份</h2>
+            <p>您存入的拍立得相片、卡片正背面筆記、小卡收集進度、活動倒數及應援開支紀錄，全部直接儲存在您的裝置本機儲存空間（瀏覽器／WebView IndexedDB、localStorage 與 Service Worker 離線快取）。當您使用 JSON 備份匯出或圖片分享功能時，檔案僅透過裝置原生系統分享選單交由您自行決定保存位置。</p>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">3. 系統權限用途說明</h2>
+            <ul class="list-disc pl-5 space-y-1">
+              <li><strong>相機權限 (android.permission.CAMERA)</strong>：僅用於在應用程式內拍攝拍立得相片、反光消除連拍與小卡圖鑑即時鏡頭掃描。當您關閉鏡頭畫面或離開應用程式時，攝影機串流會立即停止，影像只存於裝置本機。</li>
+              <li><strong>前景位置權限 (ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION)</strong>：僅於您在編輯相片頁面主動點擊「取得目前座標」時，於前景讀取一次經緯度以標記參戰場地足跡地圖。本應用程式<strong>絕不在背景持續收集位置</strong>，您亦可選擇不授予位置權限並手動搜尋或挑選場地。</li>
+            </ul>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">4. 用戶主動觸發之第三方連線服務</h2>
+            <p>若您未主動觸發以下功能，本應用程式完全離線運作；僅於您明確點擊相關功能時，裝置才會直接連線至對應第三方服務（須受該服務各自私隱政策約束）：</p>
+            <ul class="list-disc pl-5 space-y-1">
+              <li><strong>OpenStreetMap (Nominatim 搜尋與地圖圖磚)</strong>：於您搜尋地名座標或開啟統計足跡地圖時向 OpenStreetMap 伺服器請求地理編碼及公開地圖圖磚。</li>
+              <li><strong>Google Gemini API（選用自帶金鑰）</strong>：僅在您自行填入個人 Gemini API Key 並主動點擊 AI 影像增強按鈕時，將該張選取相片直接傳送至 Google Gemini API 進行處理；我們不會儲存您的 API Key 於任何遠端主機。</li>
+              <li><strong>Google Drive 雲端增量同步（網頁版選用功能）</strong>：於網頁瀏覽器版本中，若您選擇連接個人 Google Drive，授權範圍僅限應用程式在您 Drive 內建立的專屬備份資料夾（<code>drive.file</code>）。Android v1.0 原生應用程式暫停用雲端彈窗登入，僅採用本機檔案匯出還原。</li>
+            </ul>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">5. 兒童私隱保護</h2>
+            <p>本應用程式並非針對 13 歲以下兒童設計，亦不會刻意收集兒童個人資料。由於所有資料僅保存於用戶裝置本機，您可隨時透過清除應用程式資料或解除安裝來完整刪除所有內容。</p>
+          </section>
+
+          <section class="space-y-1.5 rounded-2xl bg-pink-50 border-2 border-pink-200 p-3.5 text-xs">
+            <h2 class="font-black text-sm text-cheki-dark">6. 商標與非官方免責聲明</h2>
+            <p>ChekiPocket 為獨立開發之個人收藏管理應用程式，與富士軟片株式會社（FUJIFILM Corporation）、INSTAX 或任何演藝經紀／偶像團體並無任何從屬、贊助、授權或合作關係。</p>
+            <p>如對本私隱權政策有任何查詢，請聯絡：<a href="mailto:support@chekipocket.app" class="text-blue-600 underline font-bold">support@chekipocket.app</a></p>
+          </section>
+        `
+      },
+      'ja': {
+        langAttr: 'ja',
+        sub: 'プライバシーポリシー・データ安全について',
+        html: `
+          <div class="flex flex-wrap justify-between gap-2 pb-2 border-b-2 border-pink-100 text-xs font-bold text-zinc-500">
+            <span>対象アプリ：<strong>ChekiPocket (com.chekipocket.app)</strong></span>
+            <span>最終更新日：2026年12月9日</span>
+          </div>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">1. 個人情報の収集を行わない方針について</h2>
+            <p>「ChekiPocket」（以下「本アプリ」）は、<strong>端末ローカル保存優先（オフラインファースト）</strong>で設計された推し活フォト・トレカコレクション管理ツールです。開発者が運営する独自のバックエンドサーバーは存在せず、利用者の個人情報や写真データを<strong>収集・追跡・第三者提供・販売することは一切ありません</strong>。</p>
+            <p>本アプリの v1.0 は無料版であり、<strong>広告SDKや解析トラッキングSDKは組み込まれていません</strong>。</p>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">2. 端末内データの保存とバックアップ</h2>
+            <p>登録された写真、メモ、トレカ図鑑データ、イベント予定、収支記録は、すべてご利用の端末内（IndexedDB、localStorage、および Service Worker キャッシュ）にのみ保存されます。JSONバックアップの書き出しや画像シェアを実行した場合も、OS標準の共有シートを通じて利用者ご自身が保存先を選択します。</p>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">3. 端末権限（パーミッション）の利用目的</h2>
+            <ul class="list-disc pl-5 space-y-1">
+              <li><strong>カメラ権限 (android.permission.CAMERA)</strong>：アプリ内での撮影およびトレカ実物スキャン機能にのみ使用します。カメラ画面を閉じるかアプリを離れると、カメラストリームは即座に停止します。</li>
+              <li><strong>位置情報権限 (ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION)</strong>：編集画面で「現在地を取得」ボタンを明示的にタップした場合のみ、参戦マップに会場ピンを記録するためにフォアグラウンドで一度だけ現在地を取得します。<strong>バックグラウンドでの継続的な位置情報収集は一切行いません</strong>。位置権限を許可せず、手入力で会場を検索・設定することも可能です。</li>
+            </ul>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">4. 利用者操作に基づく外部サービス通信</h2>
+            <p>以下の機能を自ら操作しない限り、本アプリは完全オフラインで動作します。操作時にのみ各外部サービスへ直接通信を行います：</p>
+            <ul class="list-disc pl-5 space-y-1">
+              <li><strong>OpenStreetMap (Nominatim 検索および地図タイル)</strong>：地名検索または統計マップを表示する際に、座標取得および地図表示のため OpenStreetMap サーバーへ接続します。</li>
+              <li><strong>Google Gemini API（任意・ユーザー自身のAPIキー利用）</strong>：ご自身でAPIキーを入力し「AI補正」を実行した場合に限り、選択した画像を Google Gemini API へ直接送信します。APIキーや画像を開発者サーバーへ送信することはありません。</li>
+              <li><strong>Google Drive クラウド同期（Web版オプション機能）</strong>：Webブラウザ版でのみ任意で利用可能で、アプリ専用バックアップフォルダ（<code>drive.file</code>）のみにアクセスします。Android v1.0 ではOS標準のローカルファイル書き出しをご利用いただけます。</li>
+            </ul>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">5. お子様のプライバシー</h2>
+            <p>本アプリは13歳未満のお子様を対象としたものではありません。すべてのデータは端末ローカルに保存されるため、アプリのアンインストールまたはデータ消去によりいつでも完全に削除できます。</p>
+          </section>
+
+          <section class="space-y-1.5 rounded-2xl bg-pink-50 border-2 border-pink-200 p-3.5 text-xs">
+            <h2 class="font-black text-sm text-cheki-dark">6. 商標および非公式ツールに関する免責事項</h2>
+            <p>ChekiPocket は個人開発による非公式のコレクション整理アプリであり、富士フイルム株式会社、INSTAX / チェキ、または特定の芸能事務所・アイドルグループとは一切関係・提携・承認・後援関係にありません。</p>
+            <p>お問い合わせ先：<a href="mailto:support@chekipocket.app" class="text-blue-600 underline font-bold">support@chekipocket.app</a></p>
+          </section>
+        `
+      },
+      'en': {
+        langAttr: 'en',
+        sub: 'Privacy Policy & Google Play Data Safety',
+        html: `
+          <div class="flex flex-wrap justify-between gap-2 pb-2 border-b-2 border-pink-100 text-xs font-bold text-zinc-500">
+            <span>Application: <strong>ChekiPocket (com.chekipocket.app)</strong></span>
+            <span>Effective Date: December 9, 2026</span>
+          </div>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">1. Overview & Zero Developer Data Collection</h2>
+            <p>ChekiPocket ("the App") is a <strong>local-first, offline-capable</strong> organizer for instant photos, photocard binders, event countdowns, and personal fan expense tracking. We operate no developer-hosted backend servers and <strong>do not collect, track, sell, or share</strong> your personal information or photos.</p>
+            <p>Version 1.0 of the Android App is completely free and includes <strong>no third-party advertising SDKs and no analytics trackers</strong>.</p>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">2. On-Device Storage & Backups</h2>
+            <p>All photos, handwritten/text notes, card collections, budgets, and countdown entries remain locally on your device inside IndexedDB, localStorage, and the Service Worker offline cache. When exporting JSON backups or sharing images, files are passed directly to your device's native share/save dialog.</p>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">3. Device Permissions</h2>
+            <ul class="list-disc pl-5 space-y-1">
+              <li><strong>Camera (android.permission.CAMERA)</strong>: Used solely for capturing instant photos and scanning trading cards when initiated by you. Camera streams are stopped immediately upon closing the camera modal or leaving the screen.</li>
+              <li><strong>Foreground Location (ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION)</strong>: Accessed only in the foreground and only when you tap the location button while editing a card to pin a venue on your footprint map. We <strong>never collect location data in the background</strong>; you may deny location permission and search or pick venues manually.</li>
+            </ul>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">4. User-Initiated Third-Party Connections</h2>
+            <p>The App functions offline by default. External network connections occur only when you actively trigger the following optional features:</p>
+            <ul class="list-disc pl-5 space-y-1">
+              <li><strong>OpenStreetMap (Nominatim Geocoding & Map Tiles)</strong>: Queried when searching a venue name or opening the footprint map view.</li>
+              <li><strong>Google Gemini API (Bring-Your-Own-Key)</strong>: If you provide your own Gemini API key and click AI enhancement, only the selected image is sent directly from your device to Google's Gemini endpoint.</li>
+              <li><strong>Google Drive Sync (Optional Web Feature)</strong>: Available on the web version using Google OAuth scoped to the app-created folder (<code>drive.file</code>). Android v1.0 uses local JSON file export/share instead.</li>
+            </ul>
+          </section>
+
+          <section class="space-y-1.5">
+            <h2 class="font-black text-base text-cheki-dark">5. Children's Privacy</h2>
+            <p>The App is not directed toward children under 13 and does not knowingly collect personal data from children. All user data resides strictly on the local device and can be deleted anytime via app storage settings or uninstallation.</p>
+          </section>
+
+          <section class="space-y-1.5 rounded-2xl bg-pink-50 border-2 border-pink-200 p-3.5 text-xs">
+            <h2 class="font-black text-sm text-cheki-dark">6. Non-Affiliation & Trademark Notice</h2>
+            <p>ChekiPocket is an independent fan collection organizer. It is not affiliated with, endorsed by, or sponsored by FUJIFILM Corporation, INSTAX, or any talent agency.</p>
+            <p>Questions or requests: <a href="mailto:support@chekipocket.app" class="text-blue-600 underline font-bold">support@chekipocket.app</a></p>
+          </section>
+        `
+      }
+    };
+
+    function detectPrivacyLang() {
+      try {
+        const params = new URLSearchParams(location.search);
+        const q = params.get('lang');
+        if (q && PRIVACY_PACKS[q]) return q;
+        const saved = localStorage.getItem('cheki_app_lang');
+        if (saved && PRIVACY_PACKS[saved]) return saved;
+        const nav = navigator.language || '';
+        if (/^ja/i.test(nav)) return 'ja';
+        if (/^zh/i.test(nav)) return 'zh-Hant';
+      } catch (_) {}
+      return 'en';
+    }
+
+    function setPrivacyLang(lang) {
+      const pack = PRIVACY_PACKS[lang] || PRIVACY_PACKS['en'];
+      document.documentElement.lang = pack.langAttr;
+      document.getElementById('ppSubtitle').textContent = pack.sub;
+      document.getElementById('ppContent').innerHTML = pack.html;
+      document.querySelectorAll('[data-pp-lang]').forEach(btn => {
+        const active = btn.getAttribute('data-pp-lang') === (PRIVACY_PACKS[lang] ? lang : 'en');
+        btn.classList.toggle('bg-cheki-accent', active);
+        btn.classList.toggle('text-white', active);
+        btn.classList.toggle('bg-white', !active);
+        btn.classList.toggle('text-zinc-800', !active);
+      });
+    }
+
+    setPrivacyLang(detectPrivacyLang());
+  </script>
+</body>
+</html>
