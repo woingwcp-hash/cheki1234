@@ -1,0 +1,32 @@
+{
+  "name": "ChekiPocket - 拍立得卡冊",
+  "short_name": "ChekiPocket",
+  "description": "地下偶像拍立得卡冊、小卡圖鑑、參戰足跡地圖與應援開支帳本（支援地庫離線 PWA）",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#FFF7F9",
+  "theme_color": "#FF5C8A",
+  "lang": "zh-HK",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

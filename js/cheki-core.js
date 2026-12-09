@@ -1,0 +1,3359 @@
+// =========================================================================
+// ChekiPocket Core Engine & Deterministic Plugin Bootstrap Registry
+// =========================================================================
+(function initChekiBootstrapRegistry() {
+  if (window.ChekiBootstrap) return;
+  const _tasks = [];
+  const _readyCallbacks = [];
+  const _dbReadyCallbacks = [];
+  let _ready = false;
+  let _dbReady = false;
+  let _started = false;
+
+  window.ChekiBootstrap = {
+    register(name, order, fn) {
+      if (typeof fn !== 'function') return;
+      _tasks.push({ name: String(name || 'plugin'), order: Number(order) || 0, seq: _tasks.length, fn, ran: false });
+      if (_ready) {
+        try {
+          fn();
+          _tasks[_tasks.length - 1].ran = true;
+        } catch (err) {
+          console.error('[ChekiBootstrap] late plugin error:', name, err);
+        }
+      }
+    },
+    onReady(fn) {
+      if (typeof fn !== 'function') return;
+      if (_ready) {
+        try { fn(); } catch (err) { console.error('[ChekiBootstrap] onReady callback error:', err); }
+      } else {
+        _readyCallbacks.push(fn);
+      }
+    },
+    onDbReady(fn) {
+      if (typeof fn !== 'function') return;
+      if (_dbReady) {
+        try { fn(); } catch (err) { console.error('[ChekiBootstrap] onDbReady callback error:', err); }
+      } else {
+        _dbReadyCallbacks.push(fn);
+      }
+    },
+    runAll() {
+      const sorted = [..._tasks].sort((a, b) => (a.order - b.order) || (a.seq - b.seq));
+      sorted.forEach(task => {
+        if (task.ran) return;
+        try {
+          task.fn();
+          task.ran = true;
+        } catch (err) {
+          console.error('[ChekiBootstrap] plugin init failed:', task.name, err);
+        }
+      });
+      _ready = true;
+      window.__chekiPluginsReady = true;
+      while (_readyCallbacks.length > 0) {
+        const cb = _readyCallbacks.shift();
+        try { cb(); } catch (err) { console.error('[ChekiBootstrap] onReady error:', err); }
+      }
+      return this.list();
+    },
+    markDbReady() {
+      _dbReady = true;
+      window.__chekiDbReady = true;
+      while (_dbReadyCallbacks.length > 0) {
+        const cb = _dbReadyCallbacks.shift();
+        try { cb(); } catch (err) { console.error('[ChekiBootstrap] onDbReady error:', err); }
+      }
+    },
+    start() {
+      if (_started) return;
+      _started = true;
+      this.runAll();
+      if (typeof window.registerChekiServiceWorker === 'function') {
+        window.registerChekiServiceWorker();
+      }
+      if (typeof initDB === 'function') {
+        initDB()
+          .then(() => this.markDbReady())
+          .catch((err) => {
+            if (typeof window.reportIndexedDBError === 'function') {
+              window.reportIndexedDBError(err, '初始化本機資料庫');
+            }
+            this.markDbReady();
+          });
+      } else {
+        this.markDbReady();
+      }
+    },
+    isReady() { return _ready; },
+    isDbReady() { return _dbReady; },
+    list() {
+      return [..._tasks]
+        .sort((a, b) => (a.order - b.order) || (a.seq - b.seq))
+        .map(t => ({ name: t.name, order: t.order, ran: Boolean(t.ran) }));
+    }
+  };
+
+  window.onChekiPluginsReady = function(fn) {
+    window.ChekiBootstrap.onReady(fn);
+  };
+
+  window.registerChekiServiceWorker = function() {
+    try {
+      if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+      const proto = typeof location !== 'undefined' ? location.protocol : '';
+      const host = typeof location !== 'undefined' ? location.hostname : '';
+      const isSecureOrigin = proto === 'https:' || host === 'localhost' || host === '127.0.0.1';
+      if (!isSecureOrigin) return;
+      const doRegister = () => {
+        navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err) => {
+          console.warn('[ChekiPocket SW] 離線快取註冊略過：', err);
+        });
+      };
+      if (typeof document !== 'undefined' && document.readyState === 'complete') {
+        doRegister();
+      } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('load', doRegister, { once: true });
+      }
+    } catch (_) {}
+  };
+})();
+
+    // --- 全局攔截圖片長按彈出系統選單 ---
+    window.addEventListener('contextmenu', (e) => {
+      if (e.target.tagName === 'IMG' || e.target.closest('#cropperModal') || e.target.closest('#deskCanvas') || e.target.closest('#inspectModal')) {
+        e.preventDefault();
+        return false;
+      }
+    }, { passive: false });
+
+    // --- IndexedDB Storage Engine ---
+    const DB_NAME = 'ChekiPocketDB';
+    const DB_VERSION = 1;
+    let db;
+    let cards = [];
+    let albums = ['預設相簿', '遠藤まりん', '現場活動'];
+    let currentTab = 'desk';
+
+    function getLocalDateISO(d = new Date()) {
+      const dt = d instanceof Date ? d : new Date(d);
+      if (Number.isNaN(dt.getTime())) return '';
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    }
+    window.getLocalDateISO = getLocalDateISO;
+
+    function escHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+    function escJsStr(str) {
+      return String(str ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/"/g, '\\"')
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+    }
+    function escJsAttr(str) {
+      return escHtml(escJsStr(str));
+    }
+    window.escHtml = escHtml;
+    window.escJsStr = escJsStr;
+    window.escJsAttr = escJsAttr;
+    let selectedAlbumFilter = 'ALL';
+    let selectedMemberFilter = 'ALL';
+    let favOnlyFilter = false;
+    let editingCardId = null;
+    let editingSelectedAlbums = new Set();
+    let uncroppedOriginalDataUrl = '';
+    let rawUploadDataUrl = '';
+    let currentUploadDataUrl = '';
+    let selectedBackColor = '#60A5FA';
+    let inspectingCardId = null;
+    let selectedDeskCardId = null;
+    let deskThemes = ['desk-dots-brown', 'desk-blue-pastel', 'desk-pink-grid', 'desk-wood-light'];
+    let currentDeskThemeIdx = 0;
+    let calYear = new Date().getFullYear();
+    let calMonth = new Date().getMonth();
+
+    // 🎨 16 款偶像應援色名稱對照表 & 智慧深淺文字對比計算器
+    const BACK_COLOR_NAMES = {
+      '#38BDF8': '水色 (淺藍)',
+      '#60A5FA': '天空藍',
+      '#2563EB': '皇家深藍',
+      '#2DD4BF': '薄荷綠 (ミント)',
+      '#34D399': '翠綠色',
+      '#A3E635': '青檸蘋果綠',
+      '#F9A8D4': '櫻花粉',
+      '#F472B6': '蜜桃粉紅',
+      '#EC4899': '濃桃紅',
+      '#EF4444': '熱情紅',
+      '#FB923C': '活力橙',
+      '#FDE047': '檸檬黃',
+      '#C084FC': '薰衣草紫',
+      '#7C3AED': '皇家深紫',
+      '#FFFDF9': '經典純白',
+      '#272228': '曜石酷黑'
+    };
+
+    function getContrastTextColor(hexColor) {
+      if (!hexColor || typeof hexColor !== 'string') return '#FFFFFF';
+      const clean = hexColor.replace('#', '').trim();
+      if (clean.length !== 6) return '#FFFFFF';
+      const r = parseInt(clean.substring(0, 2), 16) || 0;
+      const g = parseInt(clean.substring(2, 4), 16) || 0;
+      const b = parseInt(clean.substring(4, 6), 16) || 0;
+      // YIQ 視覺亮度公式：淺色背景自動配深色墨水字，深色背景自動配白字
+      const yiq = (r * 299 + g * 587 + b * 114) / 1000;
+      return yiq >= 175 ? '#272228' : '#FFFFFF';
+    }
+
+    // 🎛️ 畫質調整歷史紀錄堆疊
+    let filterHistoryStack = [];
+
+    // 📐 拍立得直向與橫向標準實體比例常數
+    const CHEKI_SHORT_SIDE_PX = 145;
+    const CHEKI_LONG_SIDE_PX = 215;
+
+    function getDeskCardBaseWidth(card) {
+      return card && card.isLandscape ? CHEKI_LONG_SIDE_PX : CHEKI_SHORT_SIDE_PX;
+    }
+
+    function getDeskCardBaseHeight(card) {
+      return card && card.isLandscape ? CHEKI_SHORT_SIDE_PX : CHEKI_LONG_SIDE_PX;
+    }
+
+    // 🖼️ 桌布背景自訂與全體 Cheki 預設縮放狀態
+    let deskBgConfig = {
+      mode: 'preset',
+      themeIdx: 0,
+      customImage: '',
+      zoom: 100,
+      panX: 0,
+      panY: 0,
+      dim: 0,
+      defaultCardScale: 100
+    };
+
+    // 📍 地圖標示狀態與預設熱門應援場地座標庫
+    let editingLat = null;
+    let editingLng = null;
+    let editMapInstance = null;
+    let editMapMarker = null;
+    let statsMapInstance = null;
+    let statsMapMarkersLayer = null;
+
+    const PRESET_VENUES = [
+      { name: 'KANDA SQUARE HALL (東京)', lat: 35.6925, lng: 139.7623 },
+      { name: 'ららぽーと豊洲 (東京)', lat: 35.6554, lng: 139.7924 },
+      { name: 'お台場・TIF会場 (東京)', lat: 35.6247, lng: 139.7755 },
+      { name: '日本武道館 (東京)', lat: 35.6933, lng: 139.7499 },
+      { name: '原宿 AF GALLERY (東京)', lat: 35.6702, lng: 139.7065 },
+      { name: '所沢さくらタウン (埼玉)', lat: 35.7975, lng: 139.5074 },
+      { name: 'ららぽーと横浜 (神奈川)', lat: 35.5162, lng: 139.5663 },
+      { name: '福岡 (Fukuoka)', lat: 33.5902, lng: 130.4017 },
+      { name: '門司港レトロ (北九州)', lat: 33.9467, lng: 130.9631 },
+      { name: 'あなぶきアリーナ香川', lat: 34.3519, lng: 134.0485 },
+      { name: '香港 (Hong Kong)', lat: 22.3193, lng: 114.1694 }
+    ];
+
+    // Batch Album Picker state
+    let batchTargetAlbum = '';
+    let batchSelectedCardIds = new Set();
+
+    // Live Camera, Hardware Zoom, Glare & Dual-Shot Anti-Glare state
+    let cameraStream = null;
+    let _cameraStreamReqSeq = 0;
+    let useFrontCamera = false;
+    let liveGlareInterval = null;
+    let currentCameraZoom = 1;
+    let hardwareZoomSupported = false;
+    let dualShotEnabled = false;
+    let dualShotFirstCanvas = null;
+
+    // 📐 4-Point Perspective Cropper & Fine Rotation state
+    let cropCorners = {
+      nw: { x: 14, y: 10 },
+      ne: { x: 86, y: 10 },
+      se: { x: 86, y: 90 },
+      sw: { x: 14, y: 90 }
+    };
+    let cropFineRotDeg = 0;
+    let cropBaseUnrotatedImg = null;
+
+    // --- 多相簿兼容輔助函數 ---
+    function getCardAlbums(card) {
+      if (Array.isArray(card.albums) && card.albums.length > 0) return card.albums;
+      if (card.album && typeof card.album === 'string') return [card.album];
+      return [albums[0] || '預設相簿'];
+    }
+
+    function cardBelongsToAlbum(card, albumName) {
+      if (albumName === 'ALL') return true;
+      return getCardAlbums(card).includes(albumName);
+    }
+
+    function setCardAlbums(card, albumArray) {
+      const clean = [...new Set((albumArray || []).filter(Boolean))];
+      card.albums = clean.length > 0 ? clean : [albums[0] || '預設相簿'];
+      card.album = card.albums[0];
+    }
+
+    // =========================================================================
+    // 🎛️ 無損記憶修圖控制引擎
+    // =========================================================================
+    function getCurrentFilterConfig() {
+      return {
+        sharpen: Number(document.getElementById('sharpenSlider')?.value || 0),
+        deglare: Number(document.getElementById('deglareSlider')?.value || 0),
+        brightness: Number(document.getElementById('brightnessSlider')?.value || 100),
+        contrast: Number(document.getElementById('contrastSlider')?.value || 100)
+      };
+    }
+
+    function setFilterSlidersUI(cfg) {
+      const s = cfg?.sharpen ?? 0;
+      const d = cfg?.deglare ?? 0;
+      const b = cfg?.brightness ?? 100;
+      const c = cfg?.contrast ?? 100;
+
+      const sEl = document.getElementById('sharpenSlider');
+      const dEl = document.getElementById('deglareSlider');
+      const bEl = document.getElementById('brightnessSlider');
+      const cEl = document.getElementById('contrastSlider');
+      if (sEl) sEl.value = s;
+      if (dEl) dEl.value = d;
+      if (bEl) bEl.value = b;
+      if (cEl) cEl.value = c;
+
+      updateFilterValueLabels();
+    }
+
+    function updateFilterValueLabels() {
+      const cfg = getCurrentFilterConfig();
+      const sLbl = document.getElementById('sharpenValLabel');
+      const dLbl = document.getElementById('deglareValLabel');
+      const bLbl = document.getElementById('brightnessValLabel');
+      const cLbl = document.getElementById('contrastValLabel');
+      if (sLbl) sLbl.textContent = `${cfg.sharpen}%`;
+      if (dLbl) dLbl.textContent = `${cfg.deglare}%`;
+      if (bLbl) bLbl.textContent = `${cfg.brightness}%`;
+      if (cLbl) cLbl.textContent = `${cfg.contrast}%`;
+    }
+
+    function initFilterHistory(initialCfg) {
+      const startCfg = initialCfg || { sharpen: 0, deglare: 0, brightness: 100, contrast: 100 };
+      setFilterSlidersUI(startCfg);
+      filterHistoryStack = [{ ...startCfg }];
+      updateUndoButtonUI();
+    }
+
+    function commitFilterHistory() {
+      const cur = getCurrentFilterConfig();
+      const last = filterHistoryStack[filterHistoryStack.length - 1];
+      if (!last || last.sharpen !== cur.sharpen || last.deglare !== cur.deglare || last.brightness !== cur.brightness || last.contrast !== cur.contrast) {
+        filterHistoryStack.push({ ...cur });
+        if (filterHistoryStack.length > 25) filterHistoryStack.shift();
+      }
+      updateUndoButtonUI();
+    }
+
+    function updateUndoButtonUI() {
+      const btn = document.getElementById('undoFilterBtn');
+      if (!btn) return;
+      if (filterHistoryStack.length > 1) {
+        btn.disabled = false;
+        btn.className = 'px-2 py-0.5 rounded-lg bg-amber-300 text-zinc-950 border border-amber-200 text-[10px] font-black transition active:scale-95';
+      } else {
+        btn.disabled = true;
+        btn.className = 'px-2 py-0.5 rounded-lg bg-zinc-700 text-zinc-400 border border-zinc-600 text-[10px] font-black transition opacity-60';
+      }
+    }
+
+    function undoFilterStep() {
+      if (filterHistoryStack.length <= 1) return;
+      filterHistoryStack.pop();
+      const prev = filterHistoryStack[filterHistoryStack.length - 1];
+      setFilterSlidersUI(prev);
+      updateUndoButtonUI();
+      applyImageFilterPreview();
+    }
+
+    function resetAllFiltersToZero() {
+      const zeroCfg = { sharpen: 0, deglare: 0, brightness: 100, contrast: 100 };
+      setFilterSlidersUI(zeroCfg);
+      commitFilterHistory();
+      applyImageFilterPreview();
+    }
+
+    function stepFilterValue(sliderId, delta) {
+      const el = document.getElementById(sliderId);
+      if (!el) return;
+      const min = Number(el.min);
+      const max = Number(el.max);
+      const next = Math.min(max, Math.max(min, Number(el.value) + delta));
+      el.value = next;
+      updateFilterValueLabels();
+      commitFilterHistory();
+      applyImageFilterPreview();
+    }
+
+    function onFilterSliderInput() {
+      updateFilterValueLabels();
+      applyImageFilterPreview();
+    }
+
+    // =========================================================================
+    // 🔍 全域智慧搜尋引擎
+    // =========================================================================
+    function normalizeSearchStr(str) {
+      return (str || '').toString().toLowerCase().replace(/\s+/g, '');
+    }
+
+    function cardMatchesSearchQuery(card, rawQuery) {
+      if (!rawQuery || !rawQuery.trim()) return true;
+      const q = normalizeSearchStr(rawQuery);
+      if (!q) return true;
+
+      const member = normalizeSearchStr(card.member);
+      const note = normalizeSearchStr(card.note);
+      const loc = normalizeSearchStr(card.locationName);
+      const date = normalizeSearchStr(card.date);
+      const albs = getCardAlbums(card).map(a => normalizeSearchStr(a));
+
+      if (
+        member.includes(q) ||
+        note.includes(q) ||
+        loc.includes(q) ||
+        date.includes(q) ||
+        albs.some(a => a.includes(q))
+      ) {
+        return true;
+      }
+
+      if (member.length >= 2 && q.includes(member)) {
+        return true;
+      }
+
+      const tokens = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      if (tokens.length > 1) {
+        const combined = `${member} ${note} ${loc} ${date} ${albs.join(' ')}`;
+        return tokens.every(t => combined.includes(t));
+      }
+
+      return false;
+    }
+
+    function toggleSearchBar() {
+      const sb = document.getElementById('searchBar');
+      const compactBar = document.getElementById('activeSearchCompactBar');
+      const btn = document.getElementById('topSearchBtn');
+      const isCurrentlyOpen = !sb.classList.contains('hidden');
+
+      if (isCurrentlyOpen) {
+        collapseSearchPanelOnly();
+      } else {
+        sb.classList.remove('hidden');
+        if (compactBar) compactBar.classList.add('hidden');
+        if (btn) {
+          btn.classList.add('bg-pink-200');
+          btn.classList.remove('bg-white');
+        }
+        renderSearchQuickTags();
+        document.getElementById('searchInput').focus();
+        executeSearch(false);
+      }
+    }
+
+    function expandSearchPanel() {
+      const sb = document.getElementById('searchBar');
+      const compactBar = document.getElementById('activeSearchCompactBar');
+      if (compactBar) compactBar.classList.add('hidden');
+      if (sb) {
+        sb.classList.remove('hidden');
+        renderSearchQuickTags();
+        executeSearch(false);
+      }
+    }
+
+    function collapseSearchPanelOnly() {
+      const sb = document.getElementById('searchBar');
+      const compactBar = document.getElementById('activeSearchCompactBar');
+      const compactText = document.getElementById('compactSearchText');
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+
+      if (sb) sb.classList.add('hidden');
+      try { document.getElementById('searchInput')?.blur(); } catch (_) {}
+
+      if (q) {
+        const matchedCount = cards.filter(c => cardMatchesSearchQuery(c, q)).length;
+        if (compactText) compactText.textContent = `篩選中：「${q}」（共 ${matchedCount} 張 Cheki）`;
+        if (compactBar) compactBar.classList.remove('hidden');
+      } else {
+        if (compactBar) compactBar.classList.add('hidden');
+        const btn = document.getElementById('topSearchBtn');
+        if (btn) {
+          btn.classList.remove('bg-pink-200');
+          btn.classList.add('bg-white');
+        }
+      }
+    }
+
+    function confirmAndCollapseSearch() {
+      executeSearch(true);
+      if (currentTab === 'desk') {
+        neatArrangeDeskCards();
+      }
+    }
+
+    function autoCollapseSearchOnDeskTouch() {
+      const sb = document.getElementById('searchBar');
+      if (sb && !sb.classList.contains('hidden')) {
+        collapseSearchPanelOnly();
+      }
+    }
+
+    function renderSearchQuickTags() {
+      const box = document.getElementById('searchQuickTags');
+      if (!box) return;
+      const idolList = getIdolCounts().map(i => i.member);
+      const locList = [...new Set(cards.map(c => (c.locationName || '').trim()).filter(Boolean))].slice(0, 4);
+      const tags = [...new Set([...idolList, ...locList])];
+
+      if (tags.length === 0) {
+        box.innerHTML = '';
+        return;
+      }
+      box.innerHTML = `<span class="text-[10px] font-black text-zinc-500 shrink-0">快速點選:</span>` + tags.map(t => `
+        <button type="button" onclick="setQuickSearchQuery('${escJsAttr(t)}')" class="px-2.5 py-0.5 rounded-full bg-white border border-cheki-dark text-[10px] font-black text-zinc-700 shrink-0 active:scale-95">
+          🔍 ${escHtml(t)}
+        </button>
+      `).join('');
+    }
+
+    function setQuickSearchQuery(q) {
+      const input = document.getElementById('searchInput');
+      if (!input) return;
+      input.value = q;
+      executeSearch(currentTab === 'desk');
+      if (currentTab === 'desk') {
+        neatArrangeDeskCards();
+      }
+    }
+
+    function executeSearch(autoCollapse = false) {
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+      const feedbackBox = document.getElementById('searchResultFeedback');
+      const countText = document.getElementById('searchResultCountText');
+      const strip = document.getElementById('searchResultQuickStrip');
+
+      if (q) {
+        const matchedAll = cards.filter(c => cardMatchesSearchQuery(c, q));
+        if (feedbackBox) {
+          feedbackBox.classList.remove('hidden');
+          countText.textContent = `🎯 搜尋「${q}」：共 ${matchedAll.length} 張`;
+          if (matchedAll.length === 0) {
+            strip.innerHTML = `<p class="text-[11px] text-zinc-400 font-bold py-1 px-1">沒有找到符合「${escHtml(q)}」的拍立得</p>`;
+          } else {
+            strip.innerHTML = matchedAll.map(c => `
+              <div onclick="openInspectModal(${Number(c.id) || 0})" class="shrink-0 w-12 flex flex-col items-center cursor-pointer group">
+                <div class="w-12 h-14 rounded-lg bg-pink-50 border border-pink-200 flex items-center justify-center overflow-hidden p-0.5">
+                  <img src="${escHtml(c.image)}" draggable="false" class="max-h-full max-w-full object-contain rounded pointer-events-none">
+                </div>
+                <span class="text-[9px] font-black truncate w-full text-center mt-0.5">${escHtml(c.member || '')}</span>
+              </div>
+            `).join('');
+          }
+        }
+      } else if (feedbackBox) {
+        feedbackBox.classList.add('hidden');
+      }
+
+      if (autoCollapse && q) {
+        collapseSearchPanelOnly();
+      }
+
+      renderCurrentTab();
+    }
+
+    function clearSearch() {
+      const input = document.getElementById('searchInput');
+      if (input) input.value = '';
+      const feedbackBox = document.getElementById('searchResultFeedback');
+      if (feedbackBox) feedbackBox.classList.add('hidden');
+      const compactBar = document.getElementById('activeSearchCompactBar');
+      if (compactBar) compactBar.classList.add('hidden');
+      const sb = document.getElementById('searchBar');
+      if (sb) sb.classList.add('hidden');
+      const btn = document.getElementById('topSearchBtn');
+      if (btn) {
+        btn.classList.remove('bg-pink-200');
+        btn.classList.add('bg-white');
+      }
+      renderCurrentTab();
+    }
+
+    // =========================================================================
+    // 🎴 全體與單張 Cheki 超微縮比例控制 (支援 12% ~ 250%)
+    // =========================================================================
+    let saveAllCardsTimeout = null;
+
+    function onAllDeskCardsScaleChange(pctVal) {
+      const pct = Math.min(200, Math.max(12, Number(pctVal) || 100));
+      deskBgConfig.defaultCardScale = pct;
+      const scaleNum = Math.round((pct / 100) * 100) / 100;
+
+      const slider = document.getElementById('deskAllCardsScaleSlider');
+      const text = document.getElementById('deskAllCardsScaleText');
+      if (slider) slider.value = pct;
+      if (text) text.textContent = `${pct}%`;
+
+      cards.forEach(c => {
+        c.deskScale = scaleNum;
+        const node = document.querySelector(`#deskCardsLayer > div[data-id="${c.id}"]`);
+        if (node) {
+          node.style.transform = `rotate(${c.deskRot || 0}deg) scale(${scaleNum})`;
+        }
+      });
+
+      const selBadge = document.getElementById('deskSelectedScaleBadge');
+      if (selBadge) selBadge.textContent = `${pct}%`;
+
+      saveDeskBgConfigToDB();
+      if (saveAllCardsTimeout) clearTimeout(saveAllCardsTimeout);
+      saveAllCardsTimeout = setTimeout(async () => {
+        for (const c of cards) await saveCardToDB(c);
+      }, 350);
+    }
+
+    function stepAllDeskCardsScale(deltaPct) {
+      const cur = deskBgConfig.defaultCardScale || 100;
+      onAllDeskCardsScaleChange(cur + deltaPct);
+    }
+
+    function stepSelectedDeskCardScale(deltaScale) {
+      if (!selectedDeskCardId && cards.length > 0) {
+        selectedDeskCardId = cards[0].id;
+      }
+      const card = cards.find(c => c.id === selectedDeskCardId);
+      if (!card) return;
+      const nextScale = Math.min(2.5, Math.max(0.12, Math.round(((card.deskScale || 1) + deltaScale) * 100) / 100));
+      card.deskScale = nextScale;
+
+      const node = document.querySelector(`#deskCardsLayer > div[data-id="${card.id}"]`);
+      if (node) {
+        node.style.transform = `rotate(${card.deskRot || 0}deg) scale(${nextScale})`;
+      }
+      const selBadge = document.getElementById('deskSelectedScaleBadge');
+      if (selBadge) selBadge.textContent = `${Math.round(nextScale * 100)}%`;
+      saveCardToDB(card);
+    }
+
+    // =========================================================================
+    // 🖼️ 桌布自訂相片背景 & 背景縮放平移系統
+    // =========================================================================
+    let isDeskGlobalPinching = false;
+
+  function applyDeskBgVisuals() {
+    const canvas = document.getElementById('deskCanvas');
+    const customLayer = document.getElementById('deskCustomBgLayer');
+    const customImg = document.getElementById('deskCustomBgImg');
+    const dimmer = document.getElementById('deskCustomBgDimmer');
+    const cardsLayer = document.getElementById('deskCardsLayer');
+    if (!canvas) return;
+
+    // 鎖定桌布外框不出現原生捲軸
+    canvas.classList.remove('overflow-y-auto', 'touch-pan-y');
+    canvas.classList.add('overflow-hidden', 'touch-none');
+    canvas.scrollTop = 0;
+
+    deskThemes.forEach(t => canvas.classList.remove(t));
+    currentDeskThemeIdx = deskBgConfig.themeIdx || 0;
+
+    // Cheki 圖層專用的雙指縮放與平移比例
+    const chekiZoomRatio = (deskBgConfig.zoom || 100) / 100;
+    const chekiPanX = deskBgConfig.panX || 0;
+    const chekiPanY = deskBgConfig.panY || 0;
+
+    // 1. 只讓 Cheki 卡片圖層跟隨雙指縮放與平移
+    if (cardsLayer) {
+      cardsLayer.style.transformOrigin = '0 0';
+      cardsLayer.style.transform = `translate(${chekiPanX}px, ${chekiPanY}px) scale(${chekiZoomRatio})`;
+    }
+
+    // 2. 自訂背景圖片：獨立鎖定於桌布框內，絕對唔會跟隨 Cheki 放大縮小！
+    const bgPhotoZoom = Math.max(100, deskBgConfig.bgPhotoZoom || 100);
+    const bgPhotoPanX = deskBgConfig.bgPhotoPanX || 0;
+    const bgPhotoPanY = deskBgConfig.bgPhotoPanY || 0;
+
+    if (deskBgConfig.mode === 'custom' && deskBgConfig.customImage) {
+      canvas.style.backgroundImage = 'none';
+      if (customLayer) {
+        customLayer.classList.remove('hidden', 'sticky');
+        customLayer.classList.add('absolute', 'inset-0', 'w-full', 'h-full');
+      }
+      if (customImg) {
+        customImg.src = deskBgConfig.customImage;
+        customImg.classList.remove('object-contain');
+        customImg.classList.add('w-full', 'h-full', 'object-cover');
+
+        // 支援在「自訂背景」內微調構圖，並強制鎖定四邊永遠 100% 貼合桌布不露白邊
+        const bgScale = Math.max(1, bgPhotoZoom / 100);
+        const cw = canvas.clientWidth || 360;
+        const ch = canvas.clientHeight || 480;
+        const maxPanX = (cw * (bgScale - 1)) / 2;
+        const maxPanY = (ch * (bgScale - 1)) / 2;
+        const lockedBgX = Math.min(maxPanX, Math.max(-maxPanX, bgPhotoPanX));
+        const lockedBgY = Math.min(maxPanY, Math.max(-maxPanY, bgPhotoPanY));
+
+        const objPosX = Math.min(100, Math.max(0, 50 - bgPhotoPanX * 0.2));
+        const objPosY = Math.min(100, Math.max(0, 50 - bgPhotoPanY * 0.2));
+        customImg.style.objectPosition = `${objPosX}% ${objPosY}%`;
+        customImg.style.transformOrigin = 'center center';
+        customImg.style.transform = `translate(${lockedBgX}px, ${lockedBgY}px) scale(${bgScale})`;
+      }
+      if (dimmer) dimmer.style.backgroundColor = `rgba(0, 0, 0, ${(deskBgConfig.dim || 0) / 100})`;
+      canvas.style.backgroundSize = '';
+      canvas.style.backgroundPosition = '';
+    } else {
+      canvas.style.backgroundImage = '';
+      canvas.classList.add(deskThemes[currentDeskThemeIdx]);
+      if (customLayer) customLayer.classList.add('hidden');
+      canvas.style.backgroundSize = '';
+      canvas.style.backgroundPosition = '';
+    }
+
+    // 3. 更新工具列與自訂背景視窗的滑桿數值顯示
+    const chekiZoomVal = Math.round(deskBgConfig.zoom || 100);
+    const cardScalePct = Math.round(deskBgConfig.defaultCardScale || 100);
+    if (document.getElementById('deskAllCardsScaleSlider')) document.getElementById('deskAllCardsScaleSlider').value = cardScalePct;
+    if (document.getElementById('deskAllCardsScaleText')) document.getElementById('deskAllCardsScaleText').textContent = `${cardScalePct}%`;
+    if (document.getElementById('deskBgQuickSlider')) document.getElementById('deskBgQuickSlider').value = chekiZoomVal;
+    if (document.getElementById('deskBgZoomValueText')) document.getElementById('deskBgZoomValueText').textContent = `${chekiZoomVal}%`;
+
+    const modalZoomSlider = document.getElementById('modalBgZoomSlider');
+    if (modalZoomSlider) {
+      modalZoomSlider.min = '100';
+      modalZoomSlider.max = '300';
+      modalZoomSlider.value = Math.round(bgPhotoZoom);
+    }
+    if (document.getElementById('modalBgZoomLabel')) document.getElementById('modalBgZoomLabel').textContent = `${Math.round(bgPhotoZoom)}%`;
+    if (document.getElementById('modalBgPanXSlider')) document.getElementById('modalBgPanXSlider').value = bgPhotoPanX;
+    if (document.getElementById('modalBgPanYSlider')) document.getElementById('modalBgPanYSlider').value = bgPhotoPanY;
+    if (document.getElementById('modalBgDimSlider')) document.getElementById('modalBgDimSlider').value = deskBgConfig.dim || 0;
+    if (document.getElementById('modalBgDimLabel')) document.getElementById('modalBgDimLabel').textContent = `${deskBgConfig.dim || 0}%`;
+
+    // 4. 綁定桌布雙指捏合與單指平移手勢（只縮放及移動 Cheki，背景保持鎖定！）
+    if (!canvas._pinchBound) {
+      canvas._pinchBound = true;
+      let startDist = 0, initZoom = 100, initPanX = 0, initPanY = 0, worldMidX = 0, worldMidY = 0;
+      let isBgPanning = false, bgStartX = 0, bgStartY = 0;
+
+      canvas.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 2) {
+          isDeskGlobalPinching = true;
+          isBgPanning = false;
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = canvas.getBoundingClientRect();
+          const t1 = e.touches[0], t2 = e.touches[1];
+          startDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+          initZoom = deskBgConfig.zoom || 100;
+          initPanX = deskBgConfig.panX || 0;
+          initPanY = deskBgConfig.panY || 0;
+          const midX = ((t1.clientX + t2.clientX) / 2) - rect.left;
+          const midY = ((t1.clientY + t2.clientY) / 2) - rect.top;
+          const initScale = initZoom / 100;
+          worldMidX = (midX - initPanX) / initScale;
+          worldMidY = (midY - initPanY) / initScale;
+        } else if (e.touches.length === 1 && !e.target.closest('.desk-card-node')) {
+          isBgPanning = true;
+          bgStartX = e.touches[0].clientX;
+          bgStartY = e.touches[0].clientY;
+          initPanX = deskBgConfig.panX || 0;
+          initPanY = deskBgConfig.panY || 0;
+        }
+      }, { passive: false, capture: true });
+
+      canvas.addEventListener('touchmove', (e) => {
+        if (isDeskGlobalPinching && e.touches.length === 2) {
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = canvas.getBoundingClientRect();
+          const t1 = e.touches[0], t2 = e.touches[1];
+          const curDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+          const newZoom = Math.min(300, Math.max(20, Math.round(initZoom * (curDist / startDist))));
+          const newScale = newZoom / 100;
+          const curMidX = ((t1.clientX + t2.clientX) / 2) - rect.left;
+          const curMidY = ((t1.clientY + t2.clientY) / 2) - rect.top;
+
+          deskBgConfig.zoom = newZoom;
+          deskBgConfig.panX = Math.round(curMidX - worldMidX * newScale);
+          deskBgConfig.panY = Math.round(curMidY - worldMidY * newScale);
+          applyDeskBgVisuals();
+        } else if (isBgPanning && e.touches.length === 1 && !isDeskGlobalPinching) {
+          const dx = e.touches[0].clientX - bgStartX;
+          const dy = e.touches[0].clientY - bgStartY;
+          if (Math.hypot(dx, dy) > 4) {
+            e.preventDefault();
+            deskBgConfig.panX = Math.round(initPanX + dx);
+            deskBgConfig.panY = Math.round(initPanY + dy);
+            applyDeskBgVisuals();
+          }
+        }
+      }, { passive: false, capture: true });
+
+      const endTouch = (e) => {
+        if (!e.touches || e.touches.length < 2) {
+          if (isDeskGlobalPinching) {
+            setTimeout(() => { isDeskGlobalPinching = false; }, 120);
+            saveDeskBgConfigToDB();
+          }
+        }
+        if (!e.touches || e.touches.length === 0) {
+          if (isBgPanning) {
+            isBgPanning = false;
+            saveDeskBgConfigToDB();
+          }
+        }
+      };
+      canvas.addEventListener('touchend', endTouch, { capture: true });
+      canvas.addEventListener('touchcancel', endTouch, { capture: true });
+    }
+
+    }
+
+  function onDeskBgZoomChange(val) {
+      const modal = document.getElementById('deskBgModal');
+      const isModalOpen = modal && !modal.classList.contains('hidden');
+      if (isModalOpen) {
+        // 在「🖼️ 自訂背景」視窗內拉動滑桿：只調整背景圖片本身的放大比例（最小鎖定 100% 填滿桌布）
+        deskBgConfig.bgPhotoZoom = Math.min(300, Math.max(100, Number(val) || 100));
+      } else {
+        // 在主畫面工具列拉動：調整桌布上的 Cheki 視野縮放
+        deskBgConfig.zoom = Math.min(300, Math.max(20, Number(val) || 100));
+      }
+      applyDeskBgVisuals();
+      saveDeskBgConfigToDB();
+    }
+
+    function stepDeskBgZoom(delta) {
+      const next = Math.min(300, Math.max(20, (deskBgConfig.zoom || 100) + delta));
+      deskBgConfig.zoom = next;
+      applyDeskBgVisuals();
+      saveDeskBgConfigToDB();
+    }
+
+    function onDeskBgPanChange() {
+      const px = Number(document.getElementById('modalBgPanXSlider')?.value || 0);
+      const py = Number(document.getElementById('modalBgPanYSlider')?.value || 0);
+      deskBgConfig.bgPhotoPanX = px;
+      deskBgConfig.bgPhotoPanY = py;
+      applyDeskBgVisuals();
+      saveDeskBgConfigToDB();
+    }
+
+    function onDeskBgDimChange(val) {
+      deskBgConfig.dim = Number(val) || 0;
+      applyDeskBgVisuals();
+      saveDeskBgConfigToDB();
+    }
+
+    function resetDeskBgTransform() {
+      const modal = document.getElementById('deskBgModal');
+      const isModalOpen = modal && !modal.classList.contains('hidden');
+      if (isModalOpen) {
+        deskBgConfig.bgPhotoZoom = 100;
+        deskBgConfig.bgPhotoPanX = 0;
+        deskBgConfig.bgPhotoPanY = 0;
+      } else {
+        deskBgConfig.zoom = 100;
+        deskBgConfig.panX = 0;
+        deskBgConfig.panY = 0;
+      }
+      applyDeskBgVisuals();
+      saveDeskBgConfigToDB();
+    }
+
+    function handleDeskCustomBgUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          const maxSide = 2000;
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w > h) { h = Math.round(h * (maxSide / w)); w = maxSide; }
+            else { w = Math.round(w * (maxSide / h)); h = maxSide; }
+          }
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, 0, 0, w, h);
+          deskBgConfig.customImage = c.toDataURL('image/jpeg', 0.92);
+          deskBgConfig.mode = 'custom';
+          deskBgConfig.bgPhotoZoom = 100;
+          deskBgConfig.bgPhotoPanX = 0;
+          deskBgConfig.bgPhotoPanY = 0;
+          applyDeskBgVisuals();
+          saveDeskBgConfigToDB();
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+      e.target.value = '';
+    }
+
+    let _prevToolbarCollapsedBeforeBgModal = null;
+
+    function openDeskBgModal() {
+      const modal = document.getElementById('deskBgModal');
+      const card = modal?.firstElementChild;
+      if (!modal || !card) return;
+
+      // 1. 暫時自動收起桌布上方工具列，讓桌布升到畫面頂部方便即時預覽
+      if (typeof window.deskToolsCollapsed === 'boolean' && typeof window.applyDeskToolbarCollapseUI === 'function') {
+        _prevToolbarCollapsedBeforeBgModal = window.deskToolsCollapsed;
+        if (!window.deskToolsCollapsed) {
+          window.deskToolsCollapsed = true;
+          window.applyDeskToolbarCollapseUI();
+        }
+      }
+
+      // 2. 改為「無黑幕遮罩 + 貼底緊湊抽屜」
+      modal.className = 'fixed inset-0 z-[75] bg-transparent flex items-end justify-center p-2 pb-3 pointer-events-none';
+      card.className = 'bg-white/95 backdrop-blur-md w-full max-w-md rounded-3xl neo-box p-3 space-y-2 max-h-[48vh] overflow-y-auto pointer-events-auto transition-opacity duration-150 shadow-2xl';
+
+      // 3. 手指按住滑桿調整參數時，面板自動變透明 (15%)，100% 睇清背後桌布！
+      if (!card._livePreviewBound) {
+        card._livePreviewBound = true;
+        const setGhostMode = (isGhost) => {
+          card.style.opacity = isGhost ? '0.15' : '1';
+        };
+        card.querySelectorAll('input[type="range"]').forEach(slider => {
+          slider.addEventListener('pointerdown', () => setGhostMode(true));
+          slider.addEventListener('touchstart', () => setGhostMode(true), { passive: true });
+          slider.addEventListener('pointerup', () => setGhostMode(false));
+          slider.addEventListener('pointercancel', () => setGhostMode(false));
+          slider.addEventListener('touchend', () => setGhostMode(false));
+          slider.addEventListener('change', () => setGhostMode(false));
+        });
+      }
+
+      applyDeskBgVisuals();
+      document.getElementById('pickChekiAsBgBox')?.classList.add('hidden');
+      modal.classList.remove('hidden');
+    }
+
+    function closeDeskBgModal() {
+      const modal = document.getElementById('deskBgModal');
+      if (modal) {
+        modal.classList.add('hidden');
+        if (modal.firstElementChild) modal.firstElementChild.style.opacity = '1';
+      }
+      if (_prevToolbarCollapsedBeforeBgModal !== null && typeof window.applyDeskToolbarCollapseUI === 'function') {
+        window.deskToolsCollapsed = _prevToolbarCollapsedBeforeBgModal;
+        _prevToolbarCollapsedBeforeBgModal = null;
+        window.applyDeskToolbarCollapseUI();
+      }
+    }
+
+    function togglePickChekiAsBgList() {
+      const box = document.getElementById('pickChekiAsBgBox');
+      box.classList.toggle('hidden');
+      if (!box.classList.contains('hidden')) {
+        if (cards.length === 0) {
+          box.innerHTML = `<div class="col-span-4 text-center py-4 text-xs text-zinc-400 font-bold">目前尚無已儲存的 Cheki</div>`;
+        } else {
+          box.innerHTML = cards.map(c => `
+            <div onclick="setExistingChekiAsDeskBg(${Number(c.id) || 0})" class="cursor-pointer rounded-lg border-2 border-transparent hover:border-cheki-accent bg-white p-1 flex items-center justify-center aspect-[3/4]">
+              <img src="${escHtml(c.image)}" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
+            </div>
+          `).join('');
+        }
+      }
+    }
+
+    function setExistingChekiAsDeskBg(cardId) {
+      const card = cards.find(c => c.id === cardId);
+      if (!card) return;
+      deskBgConfig.customImage = card.image;
+      deskBgConfig.mode = 'custom';
+      deskBgConfig.bgPhotoZoom = 115;
+      deskBgConfig.bgPhotoPanX = 0;
+      deskBgConfig.bgPhotoPanY = 0;
+      applyDeskBgVisuals();
+      saveDeskBgConfigToDB();
+    }
+
+    function selectPresetDeskTheme(idx) {
+      deskBgConfig.mode = 'preset';
+      deskBgConfig.themeIdx = idx;
+      currentDeskThemeIdx = idx;
+      applyDeskBgVisuals();
+      saveDeskBgConfigToDB();
+    }
+
+    function cycleDeskTheme() {
+      deskBgConfig.mode = 'preset';
+      currentDeskThemeIdx = ((deskBgConfig.themeIdx || 0) + 1) % deskThemes.length;
+      deskBgConfig.themeIdx = currentDeskThemeIdx;
+      applyDeskBgVisuals();
+      saveDeskBgConfigToDB();
+    }
+
+    // =========================================================================
+    // 📍 互動地圖選點與場地搜尋功能
+    // =========================================================================
+    function renderQuickVenuePills() {
+      const box = document.getElementById('quickVenuePills');
+      if (!box) return;
+      const customVenues = [];
+      cards.forEach(c => {
+        if (c.locationName && typeof c.lat === 'number' && typeof c.lng === 'number') {
+          if (!PRESET_VENUES.some(p => p.name === c.locationName) && !customVenues.some(v => v.name === c.locationName)) {
+            customVenues.push({ name: c.locationName, lat: c.lat, lng: c.lng });
+          }
+        }
+      });
+      const allVenues = [...customVenues, ...PRESET_VENUES];
+      box.innerHTML = allVenues.map((v, idx) => `
+        <button type="button" onclick="selectPresetVenue(${idx})" data-lat="${v.lat}" data-lng="${v.lng}" data-name="${escHtml(v.name)}" class="venue-pill-btn px-2.5 py-0.5 rounded-full bg-white border border-blue-300 text-[10px] font-black text-blue-900 shrink-0 hover:bg-blue-100">
+          📍 ${escHtml(v.name)}
+        </button>
+      `).join('');
+    }
+
+    function selectPresetVenue(idx) {
+      const btns = document.querySelectorAll('.venue-pill-btn');
+      const btn = btns[idx];
+      if (!btn) return;
+      const name = btn.dataset.name;
+      const lat = parseFloat(btn.dataset.lat);
+      const lng = parseFloat(btn.dataset.lng);
+      document.getElementById('cardLocationInput').value = name;
+      setEditLocationPin(lat, lng, true);
+    }
+
+    function toggleEditMapPicker(forceShow) {
+      const wrapper = document.getElementById('editMapWrapper');
+      const btn = document.getElementById('toggleMapBtn');
+      const willShow = typeof forceShow === 'boolean' ? forceShow : wrapper.classList.contains('hidden');
+      wrapper.classList.toggle('hidden', !willShow);
+      btn.textContent = willShow ? '🗺️ 收起地圖' : '🗺️ 開啟地圖選點';
+
+      if (willShow) {
+        setTimeout(() => {
+          initOrUpdateEditMap();
+        }, 80);
+      }
+    }
+
+    function initOrUpdateEditMap() {
+      const defaultLat = typeof editingLat === 'number' ? editingLat : 35.6812;
+      const defaultLng = typeof editingLng === 'number' ? editingLng : 139.7671;
+
+      if (!editMapInstance) {
+        editMapInstance = L.map('editPickerMap').setView([defaultLat, defaultLng], 12);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '© OpenStreetMap'
+        }).addTo(editMapInstance);
+
+        editMapInstance.on('click', (e) => {
+          setEditLocationPin(e.latlng.lat, e.latlng.lng, false);
+        });
+      } else {
+        editMapInstance.invalidateSize();
+        editMapInstance.setView([defaultLat, defaultLng], typeof editingLat === 'number' ? 15 : 11);
+      }
+
+      if (typeof editingLat === 'number' && typeof editingLng === 'number') {
+        setEditLocationPin(editingLat, editingLng, false);
+      }
+    }
+
+    function setEditLocationPin(lat, lng, openMapIfNeeded = true) {
+      editingLat = Math.round(lat * 100000) / 100000;
+      editingLng = Math.round(lng * 100000) / 100000;
+
+      if (openMapIfNeeded) {
+        toggleEditMapPicker(true);
+      }
+
+      setTimeout(() => {
+        if (editMapInstance) {
+          editMapInstance.invalidateSize();
+          if (editMapMarker) {
+            editMapMarker.setLatLng([editingLat, editingLng]);
+          } else {
+            editMapMarker = L.marker([editingLat, editingLng]).addTo(editMapInstance);
+          }
+          editMapInstance.setView([editingLat, editingLng], 15);
+        }
+        const coordText = document.getElementById('editCoordsText');
+        if (coordText) {
+          coordText.textContent = `✅ 已標示座標：${editingLat}, ${editingLng}`;
+        }
+      }, 100);
+    }
+
+    function clearEditLocationPin() {
+      editingLat = null;
+      editingLng = null;
+      if (editMapInstance && editMapMarker) {
+        editMapInstance.removeLayer(editMapMarker);
+        editMapMarker = null;
+      }
+      const coordText = document.getElementById('editCoordsText');
+      if (coordText) coordText.textContent = '👆 直接點擊地圖任意位置即可放置標記大頭針';
+    }
+
+    async function searchPlaceOnMap() {
+      const q = (document.getElementById('cardLocationInput').value || '').trim();
+      if (!q) {
+        alert('請先輸入場地或城市名稱（例如：福岡、KANDA SQUARE HALL）！');
+        return;
+      }
+      const preset = PRESET_VENUES.find(v => v.name.toLowerCase().includes(q.toLowerCase()) || q.toLowerCase().includes(v.name.split(' ')[0].toLowerCase()));
+      if (preset) {
+        setEditLocationPin(preset.lat, preset.lng, true);
+        return;
+      }
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=1`);
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          const lat = parseFloat(data[0].lat);
+          const lon = parseFloat(data[0].lon);
+          setEditLocationPin(lat, lon, true);
+        } else {
+          toggleEditMapPicker(true);
+          alert('找不到完全符合的地名，已為你開啟地圖，你可以直接在地圖上點一下標示位置！');
+        }
+      } catch (err) {
+        toggleEditMapPicker(true);
+      }
+    }
+
+    function locateCurrentGPS() {
+      if (!navigator.geolocation) {
+        alert('你的瀏覽器不支援 GPS 定位');
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setEditLocationPin(pos.coords.latitude, pos.coords.longitude, true);
+          if (!document.getElementById('cardLocationInput').value.trim()) {
+            document.getElementById('cardLocationInput').value = '目前位置';
+          }
+        },
+        () => {
+          alert('無法取得目前 GPS 位置，請確認已允許位置權限，或直接使用地圖點選。');
+        }
+      );
+    }
+
+    function classifyChekiDimension(widthPx, heightPx) {
+      if (!widthPx || !heightPx) return '自訂尺寸';
+      const ratio = widthPx / heightPx;
+      if (ratio >= 0.52 && ratio <= 0.75) return `標準直向 Cheki (${Math.round(widthPx)}×${Math.round(heightPx)}px)`;
+      if (ratio >= 1.32 && ratio <= 1.85) return `標準橫向 Cheki (${Math.round(widthPx)}×${Math.round(heightPx)}px)`;
+      if (ratio > 0.75 && ratio < 1.32) return `方形 Square Cheki (${Math.round(widthPx)}×${Math.round(heightPx)}px)`;
+      return `超清自訂尺寸 (${Math.round(widthPx)}×${Math.round(heightPx)}px)`;
+    }
+
+    window._lastChekiDbError = null;
+    let _mainDbOpenPromise = null;
+    let _lastDbErrorAlertKey = '';
+    let _lastDbErrorAlertAt = 0;
+
+    window.reportIndexedDBError = function(err, actionLabel = '寫入資料', opts = {}) {
+      const errObj = err || new Error('IndexedDB 發生未知錯誤');
+      window._lastChekiDbError = errObj;
+      console.error('[ChekiPocket DB]', actionLabel, errObj);
+
+      if (opts && opts.silent) return;
+      const errName = errObj.name || 'DBError';
+      const errMsg = String(errObj.message || '');
+      const isQuota = errName === 'QuotaExceededError' || /quota/i.test(errMsg);
+      const isBlocked = errName === 'BlockedError' || /blocked/i.test(errMsg);
+
+      const now = Date.now();
+      const throttleKey = `${errName}|${actionLabel}`;
+      if (!opts?.force && throttleKey === _lastDbErrorAlertKey && (now - _lastDbErrorAlertAt) < 3000) {
+        return;
+      }
+      _lastDbErrorAlertKey = throttleKey;
+      _lastDbErrorAlertAt = now;
+
+      let msg = '';
+      if (isQuota) {
+        msg = `⚠️ 裝置儲存空間不足，「${actionLabel}」未能寫入本機資料庫！請先備份並清理修圖暫存或刪除舊相。`;
+      } else if (isBlocked) {
+        msg = `⚠️ 偵測到另一個分頁正在鎖定本機資料庫，「${actionLabel}」暫時受阻，請關閉其他重複分頁後再試。`;
+      } else {
+        msg = `⚠️ 本機資料庫「${actionLabel}」失敗（${errName}），請重新整理或檢查瀏覽器儲存權限。`;
+      }
+
+      if (typeof document !== 'undefined' && document.body) {
+        let banner = document.getElementById('chekiDbErrorBanner');
+        if (!banner) {
+          banner = document.createElement('div');
+          banner.id = 'chekiDbErrorBanner';
+          banner.className = 'fixed top-2 left-1/2 -translate-x-1/2 z-[150] w-[94vw] max-w-md rounded-2xl border-2 border-zinc-900 bg-rose-50 text-zinc-900 shadow-2xl p-3 flex items-start gap-2';
+          banner.innerHTML = `
+            <div class="flex-1 text-xs font-black leading-snug" id="chekiDbErrorBannerText"></div>
+            <button type="button" onclick="document.getElementById('chekiDbErrorBanner')?.remove(); if(typeof openBackupModal==='function') openBackupModal();" class="px-2 py-1 rounded-xl bg-amber-200 border border-zinc-900 text-[10px] font-black shrink-0">📦 備份／清理空間</button>
+            <button type="button" onclick="document.getElementById('chekiDbErrorBanner')?.remove();" class="w-6 h-6 rounded-full bg-white border border-zinc-900 text-[11px] font-black shrink-0 flex items-center justify-center">✕</button>
+          `;
+          document.body.appendChild(banner);
+        }
+        const txtEl = document.getElementById('chekiDbErrorBannerText');
+        if (txtEl) txtEl.textContent = msg;
+      }
+
+      if (typeof window.showChekiToast === 'function') {
+        window.showChekiToast(msg, 4500);
+      }
+    };
+
+    window.ensureMainDBReady = function() {
+      if (db) return Promise.resolve(db);
+      if (_mainDbOpenPromise) return _mainDbOpenPromise;
+
+      _mainDbOpenPromise = new Promise((resolve, reject) => {
+        if (typeof indexedDB === 'undefined') {
+          _mainDbOpenPromise = null;
+          const err = new Error('此瀏覽器環境不支援 IndexedDB 本機儲存');
+          window.reportIndexedDBError(err, '開啟本機資料庫');
+          return reject(err);
+        }
+        try {
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          req.onupgradeneeded = (e) => {
+            const d = e.target.result;
+            if (!d.objectStoreNames.contains('cards')) d.createObjectStore('cards', { keyPath: 'id' });
+            if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', { keyPath: 'key' });
+          };
+          req.onblocked = () => {
+            window.reportIndexedDBError(
+              Object.assign(new Error('IndexedDB upgrade blocked by another tab'), { name: 'BlockedError' }),
+              '開啟本機資料庫'
+            );
+          };
+          req.onsuccess = (e) => {
+            db = e.target.result;
+            db.onversionchange = () => {
+              try { db.close(); } catch (_) {}
+              db = null;
+            };
+            db.onclose = () => { db = null; };
+            _mainDbOpenPromise = null;
+            resolve(db);
+          };
+          req.onerror = () => {
+            _mainDbOpenPromise = null;
+            const err = req.error || new Error('無法開啟本機資料庫');
+            window.reportIndexedDBError(err, '開啟本機資料庫');
+            reject(err);
+          };
+        } catch (err) {
+          _mainDbOpenPromise = null;
+          window.reportIndexedDBError(err, '開啟本機資料庫');
+          reject(err);
+        }
+      });
+
+      return _mainDbOpenPromise;
+    };
+
+    window.runMainDbTx = async function(storeNames, mode, executor, opts = {}, _retried = false) {
+      const { actionLabel = '資料庫讀寫', strict = false, silent = false } = opts || {};
+      try {
+        await window.ensureMainDBReady();
+      } catch (err) {
+        if (!silent) window.reportIndexedDBError(err, actionLabel);
+        if (strict) throw err;
+        return false;
+      }
+
+      const res = await new Promise((resolve, reject) => {
+        let settled = false;
+        const fail = (err, canRetry = false) => {
+          if (settled) return;
+          settled = true;
+          if (canRetry) return resolve('RETRY');
+          const finalErr = err || new Error('IndexedDB 交易已中止（可能儲存空間不足）');
+          if (!silent) window.reportIndexedDBError(finalErr, actionLabel);
+          if (strict) reject(finalErr);
+          else resolve(false);
+        };
+        try {
+          const tx = db.transaction(storeNames, mode);
+          tx.oncomplete = () => {
+            if (!settled) {
+              settled = true;
+              resolve(true);
+            }
+          };
+          tx.onerror = () => fail(tx.error || new Error('IndexedDB 交易失敗'));
+          tx.onabort = () => fail(tx.error || new Error('IndexedDB 交易已中止（可能儲存空間不足）'));
+          executor(tx, (err) => fail(err));
+        } catch (err) {
+          if (err && err.name === 'InvalidStateError' && !_retried) {
+            db = null;
+            return fail(err, true);
+          }
+          fail(err);
+        }
+      });
+
+      if (res === 'RETRY') {
+        return window.runMainDbTx(storeNames, mode, executor, opts, true);
+      }
+      return res;
+    };
+
+    async function initDB() {
+      await window.ensureMainDBReady();
+      await window.loadDataFromDB();
+      return db;
+    }
+
+    async function loadDataFromDB(_retried = false) {
+      if (!db) {
+        try {
+          await window.ensureMainDBReady();
+        } catch (_) {
+          return false;
+        }
+      }
+      const res = await new Promise((resolve) => {
+        let settled = false;
+        const fail = (err, canRetry = false) => {
+          if (settled) return;
+          settled = true;
+          if (canRetry) return resolve('RETRY');
+          window.reportIndexedDBError(err || new Error('讀取本機資料庫失敗'), '讀取拍立得資料庫');
+          resolve(false);
+        };
+        try {
+          const tx = db.transaction(['cards', 'meta'], 'readonly');
+          const cardReq = tx.objectStore('cards').getAll();
+          const albumReq = tx.objectStore('meta').get('albums');
+          const deskBgReq = tx.objectStore('meta').get('deskBgConfig');
+          cardReq.onerror = () => fail(cardReq.error || tx.error);
+          albumReq.onerror = () => fail(albumReq.error || tx.error);
+          deskBgReq.onerror = () => fail(deskBgReq.error || tx.error);
+          tx.onerror = () => fail(tx.error || new Error('讀取本機資料庫失敗'));
+          tx.onabort = () => fail(tx.error || new Error('讀取本機資料庫已中止'));
+          tx.oncomplete = () => {
+            if (settled) return;
+            settled = true;
+            cards = (cardReq.result || []).sort((a, b) => b.createdAt - a.createdAt);
+            if (albumReq.result && Array.isArray(albumReq.result.value) && albumReq.result.value.length > 0) {
+              albums = albumReq.result.value;
+            }
+            if (deskBgReq.result && deskBgReq.result.value) {
+              deskBgConfig = { ...deskBgConfig, ...deskBgReq.result.value };
+            }
+            cards.forEach(c => {
+              getCardAlbums(c).forEach(a => {
+                if (a && !albums.includes(a)) albums.push(a);
+              });
+            });
+            applyDeskBgVisuals();
+            updateHeaderStats();
+            renderCurrentTab();
+            resolve(true);
+          };
+        } catch (err) {
+          if (err && err.name === 'InvalidStateError' && !_retried) {
+            db = null;
+            return fail(err, true);
+          }
+          fail(err);
+        }
+      });
+      if (res === 'RETRY') return loadDataFromDB(true);
+      return res;
+    }
+
+    function saveCardToDB(card, opts = {}) {
+      return window.runMainDbTx('cards', 'readwrite', (tx) => {
+        tx.objectStore('cards').put(card);
+      }, { actionLabel: '儲存拍立得', strict: Boolean(opts && opts.strict) });
+    }
+
+    function deleteCardFromDB(id, opts = {}) {
+      return window.runMainDbTx('cards', 'readwrite', (tx) => {
+        tx.objectStore('cards').delete(id);
+      }, { actionLabel: '刪除拍立得', strict: Boolean(opts && opts.strict) });
+    }
+
+    function saveAlbumsToDB(opts = {}) {
+      return window.runMainDbTx('meta', 'readwrite', (tx) => {
+        tx.objectStore('meta').put({ key: 'albums', value: albums });
+      }, { actionLabel: '儲存相簿清單', strict: Boolean(opts && opts.strict) });
+    }
+
+    function saveDeskBgConfigToDB(opts = {}) {
+      return window.runMainDbTx('meta', 'readwrite', (tx) => {
+        tx.objectStore('meta').put({ key: 'deskBgConfig', value: deskBgConfig });
+      }, { actionLabel: '儲存桌布設定', strict: Boolean(opts && opts.strict) });
+    }
+
+    // --- 計算偶像 Cheki 統計數據核心函數 ---
+    function getIdolCounts() {
+      const map = {};
+      cards.forEach(c => {
+        const name = (c.member || '未命名').trim() || '未命名';
+        if (!map[name]) {
+          map[name] = {
+            member: name,
+            count: 0,
+            favCount: 0,
+            cover: c.image || '',
+            firstDate: c.date || '',
+            latestDate: c.date || ''
+          };
+        }
+        map[name].count += 1;
+        if (c.fav) map[name].favCount += 1;
+        if (!map[name].cover && c.image) map[name].cover = c.image;
+        if (c.date) {
+          if (!map[name].firstDate || c.date < map[name].firstDate) map[name].firstDate = c.date;
+          if (!map[name].latestDate || c.date > map[name].latestDate) map[name].latestDate = c.date;
+        }
+      });
+
+      return Object.values(map)
+        .map(item => ({
+          ...item,
+          percent: cards.length ? Math.round((item.count / cards.length) * 100) : 0
+        }))
+        .sort((a, b) => b.count - a.count);
+    }
+
+    function getMonthlyCounts() {
+      const monthMap = {};
+      cards.forEach(c => {
+        const m = (c.date || '').slice(0, 7) || '未知月份';
+        monthMap[m] = (monthMap[m] || 0) + 1;
+      });
+      return Object.entries(monthMap)
+        .map(([month, count]) => ({ month, count }))
+        .sort((a, b) => b.month.localeCompare(a.month));
+    }
+
+    function updateHeaderStats() {
+      const favCount = cards.filter(c => c.fav).length;
+      const idolList = getIdolCounts();
+      const topIdolText = idolList.length > 0 ? ` · 👑 ${idolList[0].member} (${idolList[0].count}張)` : '';
+      document.getElementById('headerStats').textContent = `總計 ${cards.length} 張 · ★ ${favCount} 最愛${topIdolText}`;
+      const backupCountEl = document.getElementById('backupCountText');
+      if (backupCountEl) backupCountEl.textContent = cards.length;
+    }
+
+    // --- Tab Switching ---
+    function switchTab(tab) {
+      currentTab = tab;
+      ['albums', 'binder', 'calendar', 'stats', 'desk'].forEach(t => {
+        document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== tab);
+        const navBtn = document.getElementById(`nav-${t}`);
+        if (t === tab) {
+          navBtn.classList.remove('text-zinc-400');
+          navBtn.classList.add('text-cheki-accent', 'font-black');
+        } else {
+          navBtn.classList.add('text-zinc-400');
+          navBtn.classList.remove('text-cheki-accent', 'font-black');
+        }
+      });
+      renderCurrentTab();
+    }
+
+    function renderCurrentTab() {
+      if (currentTab === 'albums') renderAlbums();
+      else if (currentTab === 'binder') renderBinder();
+      else if (currentTab === 'calendar') renderCalendar();
+      else if (currentTab === 'stats') renderStats();
+      else if (currentTab === 'desk') renderDesk();
+    }
+
+    function getFilteredCards() {
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+      return cards.filter(c => {
+        if (!cardBelongsToAlbum(c, selectedAlbumFilter)) return false;
+        if (selectedMemberFilter !== 'ALL' && (c.member || '未命名').trim() !== selectedMemberFilter) return false;
+        if (favOnlyFilter && !c.fav) return false;
+        if (q && !cardMatchesSearchQuery(c, q)) return false;
+        return true;
+      });
+    }
+
+    // --- TAB 1: ALBUMS + 隨意加入/管理相片 ---
+    function renderAlbums() {
+
+      const grid = document.getElementById('albumsGrid');
+      grid.innerHTML = '';
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+
+      albums.forEach(alb => {
+        const albCards = cards.filter(c => cardBelongsToAlbum(c, alb) && (!q || cardMatchesSearchQuery(c, q)));
+        const cover = albCards[0]?.image || '';
+        const safeAlb = escJsAttr(alb);
+        const div = document.createElement('div');
+        div.className = 'neo-box bg-white rounded-2xl p-2.5 flex flex-col justify-between space-y-2';
+        div.innerHTML = `
+          <div onclick="openAlbumInBinder('${safeAlb}')" class="cursor-pointer">
+            <div class="h-32 rounded-xl bg-pink-50 flex items-center justify-center overflow-hidden mb-2 relative">
+              ${cover ? `<img src="${escHtml(cover)}" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">` : `<span class="text-3xl">📁</span>`}
+              <span class="absolute bottom-1.5 right-1.5 text-[10px] font-black px-2 py-0.5 rounded-full bg-white/90 border border-cheki-dark">${albCards.length} 張</span>
+            </div>
+            <div class="flex justify-between items-center gap-1 px-0.5">
+              <span class="font-black text-sm truncate">${escHtml(alb)}</span>
+              <div class="flex items-center gap-1 shrink-0" onclick="event.stopPropagation()">
+                <button onclick="renameAlbum('${safeAlb}')" class="text-xs px-1.5 py-0.5 rounded bg-zinc-100 hover:bg-zinc-200" title="改名">✏️</button>
+                ${albums.length > 1 ? `<button onclick="deleteAlbum('${safeAlb}')" class="text-xs px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-100" title="刪除相簿">🗑️</button>` : ''}
+              </div>
+            </div>
+          </div>
+          <button onclick="openBatchAlbumPicker('${safeAlb}')" class="w-full py-1.5 rounded-xl bg-pink-100 hover:bg-pink-200 neo-btn text-[11px] font-black text-cheki-dark flex items-center justify-center gap-1">
+            ➕ 加入 / 調動 Cheki
+          </button>
+        `;
+        grid.appendChild(div);
+      });
+    }
+
+    function openAlbumInBinder(alb) {
+      selectedAlbumFilter = alb;
+      selectedMemberFilter = 'ALL';
+      switchTab('binder');
+    }
+
+    function filterByMemberInBinder(memberName) {
+      selectedAlbumFilter = 'ALL';
+      selectedMemberFilter = memberName;
+      switchTab('binder');
+    }
+
+    function createNewAlbum() {
+      const name = prompt('請輸入新相簿名稱：');
+      if (name && name.trim()) {
+        const clean = name.trim();
+        if (!albums.includes(clean)) {
+          albums.push(clean);
+          saveAlbumsToDB();
+          updateHeaderStats();
+          renderCurrentTab();
+        }
+      }
+    }
+
+    async function renameAlbum(oldName) {
+      const newName = prompt(`將相簿「${oldName}」重新命名為：`, oldName);
+      if (!newName || !newName.trim() || newName.trim() === oldName) return;
+      const clean = newName.trim();
+      const idx = albums.indexOf(oldName);
+      if (idx > -1) albums[idx] = clean;
+
+      for (const c of cards) {
+        const cur = getCardAlbums(c);
+        if (cur.includes(oldName)) {
+          const updated = cur.map(a => a === oldName ? clean : a);
+          setCardAlbums(c, updated);
+          await saveCardToDB(c);
+        }
+      }
+      if (selectedAlbumFilter === oldName) selectedAlbumFilter = clean;
+      await saveAlbumsToDB();
+      renderCurrentTab();
+    }
+
+    async function deleteAlbum(albName) {
+      if (albums.length <= 1) {
+        alert('至少需保留一個相簿！');
+        return;
+      }
+      if (!confirm(`確定要刪除相簿「${albName}」嗎？\n（請放心，相簿內的 Cheki 相片不會被刪除，會自動保留在其他相簿或預設相簿中）`)) return;
+      albums = albums.filter(a => a !== albName);
+      for (const c of cards) {
+        const cur = getCardAlbums(c);
+        if (cur.includes(albName)) {
+          const updated = cur.filter(a => a !== albName);
+          setCardAlbums(c, updated);
+          await saveCardToDB(c);
+        }
+      }
+      if (selectedAlbumFilter === albName) selectedAlbumFilter = 'ALL';
+      await saveAlbumsToDB();
+      updateHeaderStats();
+      renderCurrentTab();
+    }
+
+    // --- 批次勾選現有 Cheki 加入/移出相簿 ---
+    function openBatchAlbumPicker(albumName) {
+      if (!albumName || albumName === 'ALL') return;
+      batchTargetAlbum = albumName;
+      batchSelectedCardIds = new Set(
+        cards.filter(c => cardBelongsToAlbum(c, albumName)).map(c => c.id)
+      );
+      document.getElementById('batchAlbumModalTitle').textContent = `📁 管理「${albumName}」的相片`;
+      document.getElementById('batchPickerSearch').value = '';
+      renderBatchPickerGrid();
+      document.getElementById('batchAlbumPickerModal').classList.remove('hidden');
+    }
+
+    function closeBatchAlbumPicker() {
+      document.getElementById('batchAlbumPickerModal').classList.add('hidden');
+      batchTargetAlbum = '';
+    }
+
+    function renderBatchPickerGrid() {
+      const grid = document.getElementById('batchPickerGrid');
+      const q = (document.getElementById('batchPickerSearch').value || '').trim();
+      grid.innerHTML = '';
+
+      const filtered = cards.filter(c => cardMatchesSearchQuery(c, q));
+
+      if (filtered.length === 0) {
+        grid.innerHTML = `<div class="col-span-3 text-center py-10 text-xs font-bold text-zinc-400">沒有找到相片</div>`;
+      } else {
+        filtered.forEach(c => {
+          const isSelected = batchSelectedCardIds.has(c.id);
+          const item = document.createElement('div');
+          item.className = `relative rounded-2xl p-1.5 border-2 cursor-pointer transition flex flex-col items-center ${isSelected ? 'border-cheki-accent bg-pink-100/90 shadow-md' : 'border-zinc-200 bg-white opacity-75'}`;
+          item.onclick = () => {
+            if (batchSelectedCardIds.has(c.id)) batchSelectedCardIds.delete(c.id);
+            else batchSelectedCardIds.add(c.id);
+            renderBatchPickerGrid();
+          };
+          item.innerHTML = `
+            <div class="w-full aspect-[3/4] flex items-center justify-center overflow-hidden rounded-lg bg-zinc-50">
+              <img src="${escHtml(c.image)}" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
+            </div>
+            <p class="font-black text-[11px] truncate w-full text-center mt-1">${escHtml(c.member || '未命名')}</p>
+            <div class="absolute top-2 right-2 w-6 h-6 rounded-full border-2 border-cheki-dark flex items-center justify-center text-xs font-black ${isSelected ? 'bg-cheki-accent text-white' : 'bg-white text-transparent'}">
+              ✓
+            </div>
+          `;
+          grid.appendChild(item);
+        });
+      }
+
+      document.getElementById('batchSelectedCountText').textContent = `此相簿已勾選 ${batchSelectedCardIds.size} 張 Cheki`;
+    }
+
+    function batchSelectAllVisible(selectAll) {
+      const q = (document.getElementById('batchPickerSearch').value || '').trim();
+      cards.forEach(c => {
+        if (cardMatchesSearchQuery(c, q)) {
+          if (selectAll) batchSelectedCardIds.add(c.id);
+        }
+      });
+      renderBatchPickerGrid();
+    }
+
+    async function saveBatchAlbumSelection() {
+      if (!batchTargetAlbum) return;
+      for (const c of cards) {
+        const curAlbums = new Set(getCardAlbums(c));
+        const shouldBeIn = batchSelectedCardIds.has(c.id);
+        const currentlyIn = curAlbums.has(batchTargetAlbum);
+
+        if (shouldBeIn && !currentlyIn) {
+          curAlbums.add(batchTargetAlbum);
+          setCardAlbums(c, [...curAlbums]);
+          await saveCardToDB(c);
+        } else if (!shouldBeIn && currentlyIn) {
+          curAlbums.delete(batchTargetAlbum);
+          setCardAlbums(c, [...curAlbums]);
+          await saveCardToDB(c);
+        }
+      }
+      closeBatchAlbumPicker();
+      updateHeaderStats();
+      renderCurrentTab();
+    }
+
+    // --- 單張卡片快速調動相簿 ---
+    function openQuickMoveAlbumsModal() {
+      const card = cards.find(c => c.id === inspectingCardId);
+      if (!card) return;
+      renderQuickMoveCheckboxes(getCardAlbums(card));
+      document.getElementById('quickMoveAlbumsModal').classList.remove('hidden');
+    }
+
+    function closeQuickMoveAlbumsModal() {
+      document.getElementById('quickMoveAlbumsModal').classList.add('hidden');
+    }
+
+    function renderQuickMoveCheckboxes(selectedList) {
+      const box = document.getElementById('quickMoveAlbumCheckboxes');
+      const selSet = new Set(selectedList);
+      box.innerHTML = albums.map(alb => {
+        const checked = selSet.has(alb) ? 'checked' : '';
+        return `
+          <label class="flex items-center justify-between p-2.5 rounded-xl border-2 border-cheki-dark bg-pink-50/50 cursor-pointer">
+            <span class="font-black text-xs">📁 ${escHtml(alb)}</span>
+            <input type="checkbox" value="${escHtml(alb)}" ${checked} class="quick-album-cb w-5 h-5 accent-pink-500">
+          </label>
+        `;
+      }).join('');
+    }
+
+    async function saveQuickMoveAlbums() {
+      const card = cards.find(c => c.id === inspectingCardId);
+      if (!card) return;
+      const checkedAlbums = [...document.querySelectorAll('.quick-album-cb:checked')].map(el => el.value);
+      if (checkedAlbums.length === 0) {
+        alert('請至少勾選一個相簿！');
+        return;
+      }
+      setCardAlbums(card, checkedAlbums);
+      await saveCardToDB(card);
+      closeQuickMoveAlbumsModal();
+      renderInspectAlbumBadges(card);
+      updateHeaderStats();
+      renderCurrentTab();
+    }
+
+    function promptAddNewAlbumInModal(mode) {
+      const name = prompt('請輸入新相簿名稱：');
+      if (!name || !name.trim()) return;
+      const clean = name.trim();
+      if (!albums.includes(clean)) {
+        albums.push(clean);
+        saveAlbumsToDB();
+      }
+      if (mode === 'quick') {
+        const currentChecked = [...document.querySelectorAll('.quick-album-cb:checked')].map(el => el.value);
+        currentChecked.push(clean);
+        renderQuickMoveCheckboxes(currentChecked);
+      } else if (mode === 'edit') {
+        editingSelectedAlbums.add(clean);
+        renderEditAlbumPills();
+      }
+      updateHeaderStats();
+    }
+
+    // --- TAB 2: BINDER ---
+    function renderBinder() {
+      const pills = document.getElementById('albumFilterPills');
+      pills.innerHTML = '';
+      ['ALL', ...albums].forEach(alb => {
+        const btn = document.createElement('button');
+        const active = selectedAlbumFilter === alb;
+        const count = alb === 'ALL' ? cards.length : cards.filter(c => cardBelongsToAlbum(c, alb)).length;
+        btn.className = `px-3 py-1.5 rounded-full text-xs font-black neo-btn shrink-0 ${active ? 'bg-cheki-accent text-white' : 'bg-white'}`;
+        btn.textContent = alb === 'ALL' ? `全部相簿 (${count})` : `${alb} (${count})`;
+        btn.onclick = () => { selectedAlbumFilter = alb; renderBinder(); };
+        pills.appendChild(btn);
+      });
+
+      const actionBar = document.getElementById('currentAlbumActionBar');
+      if (selectedAlbumFilter !== 'ALL') {
+        actionBar.classList.remove('hidden');
+        document.getElementById('currentAlbumTitleText').textContent = `📁 當前相簿：${selectedAlbumFilter}`;
+      } else {
+        actionBar.classList.add('hidden');
+      }
+
+      const memberPills = document.getElementById('memberFilterPills');
+      memberPills.innerHTML = '';
+      const idolCounts = getIdolCounts();
+      if (idolCounts.length > 0) {
+        const allMemberBtn = document.createElement('button');
+        const isAllMember = selectedMemberFilter === 'ALL';
+        allMemberBtn.className = `px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-cheki-dark shrink-0 ${isAllMember ? 'bg-blue-500 text-white' : 'bg-blue-50 text-zinc-700'}`;
+        allMemberBtn.textContent = `👥 全部偶像 (${cards.length}張)`;
+        allMemberBtn.onclick = () => { selectedMemberFilter = 'ALL'; renderBinder(); };
+        memberPills.appendChild(allMemberBtn);
+
+        idolCounts.forEach(item => {
+          const btn = document.createElement('button');
+          const active = selectedMemberFilter === item.member;
+          btn.className = `px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-cheki-dark shrink-0 ${active ? 'bg-blue-500 text-white' : 'bg-white text-zinc-700'}`;
+          btn.textContent = `${item.member} (${item.count}張)`;
+          btn.onclick = () => { selectedMemberFilter = item.member; renderBinder(); };
+          memberPills.appendChild(btn);
+        });
+      }
+
+      const favBtn = document.getElementById('favFilterBtn');
+      favBtn.className = `px-3 py-1.5 rounded-full text-xs font-black neo-btn shrink-0 ${favOnlyFilter ? 'bg-amber-300' : 'bg-white'}`;
+
+      const grid = document.getElementById('binderGrid');
+      grid.innerHTML = '';
+      const list = getFilteredCards();
+
+      if (list.length === 0) {
+        grid.innerHTML = `
+          <div class="col-span-2 text-center py-10 space-y-3">
+            <p class="text-zinc-400 font-bold text-sm">此分類或搜尋條件下尚無拍立得</p>
+            ${(selectedAlbumFilter !== 'ALL' || selectedMemberFilter !== 'ALL' || favOnlyFilter) ? `<button onclick="selectedAlbumFilter='ALL';selectedMemberFilter='ALL';favOnlyFilter=false;renderBinder();" class="px-4 py-2 rounded-xl bg-blue-100 neo-btn text-xs font-black">🔄 顯示全部相簿與偶像</button>` : ''}
+            ${selectedAlbumFilter !== 'ALL' ? `<button onclick="openBatchAlbumPicker('${escJsAttr(selectedAlbumFilter)}')" class="px-4 py-2 rounded-xl bg-cheki-accent text-white neo-btn text-xs font-black">➕ 從現有 Cheki 勾選加入此相簿</button>` : ''}
+          </div>
+        `;
+        return;
+      }
+
+      list.forEach(card => {
+        const item = document.createElement('div');
+        item.className = 'cursor-pointer group flex flex-col items-center';
+        item.onclick = () => openInspectModal(card.id);
+        item.innerHTML = `
+          <div class="w-full aspect-[3/4] flex items-center justify-center p-1 relative">
+            <img src="${escHtml(card.image)}" draggable="false" class="max-h-full max-w-full object-contain rounded-lg shadow-md group-active:scale-95 transition pointer-events-none">
+            ${card.fav ? '<span class="absolute top-2 right-2 text-base drop-shadow">⭐</span>' : ''}
+          </div>
+          <div class="mt-1 text-center">
+            <p class="font-black text-xs truncate max-w-[140px]">${escHtml(card.member || '未命名')}</p>
+            <p class="text-[10px] text-zinc-500 font-bold">${escHtml(card.date || '')}</p>
+            ${card.locationName ? `<p class="text-[10px] text-blue-600 font-black truncate max-w-[140px]">📍 ${escHtml(card.locationName)}</p>` : ''}
+          </div>
+        `;
+        grid.appendChild(item);
+      });
+    }
+
+    function toggleFavFilter() {
+      favOnlyFilter = !favOnlyFilter;
+      renderBinder();
+    }
+
+    // --- TAB 3: CALENDAR ---
+    function changeMonth(delta) {
+      calMonth += delta;
+      if (calMonth < 0) { calMonth = 11; calYear--; }
+      if (calMonth > 11) { calMonth = 0; calYear++; }
+      renderCalendar();
+    }
+
+    function renderCalendar() {
+      document.getElementById('calendarTitle').textContent = `${calYear} 年 ${calMonth + 1} 月`;
+      const daysContainer = document.getElementById('calendarDays');
+      daysContainer.innerHTML = '';
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+
+      const firstDay = new Date(calYear, calMonth, 1).getDay();
+      const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+
+      for (let i = 0; i < firstDay; i++) {
+        daysContainer.appendChild(document.createElement('div'));
+      }
+
+      const monthPrefix = `${calYear}-${String(calMonth + 1).padStart(2, '0')}`;
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dateStr = `${monthPrefix}-${String(d).padStart(2, '0')}`;
+        const dayCards = cards.filter(c => c.date === dateStr && (!q || cardMatchesSearchQuery(c, q)));
+        const cell = document.createElement('div');
+        cell.className = `cal-day-cell h-12 rounded-xl border border-zinc-200 flex flex-col items-center justify-between p-1 cursor-pointer ${dayCards.length ? 'cal-day-active bg-pink-100 border-cheki-accent font-black' : 'bg-zinc-50'}`;
+        cell.innerHTML = `
+          <span class="text-[10px]">${d}</span>
+          ${dayCards.length ? `<span class="text-[9px] px-1.5 rounded-full bg-cheki-accent text-white">${dayCards.length}</span>` : ''}
+        `;
+        cell.onclick = () => renderCalendarDayCards(dateStr, dayCards);
+        daysContainer.appendChild(cell);
+      }
+
+      const monthCards = cards.filter(c => (c.date || '').startsWith(monthPrefix) && (!q || cardMatchesSearchQuery(c, q)));
+      renderCalendarDayCards(`${calYear}年${calMonth + 1}月 全部活動紀錄`, monthCards);
+    }
+
+    function renderCalendarDayCards(title, list) {
+      const box = document.getElementById('calendarDayList');
+      box.innerHTML = `<h4 class="font-black text-xs text-zinc-600 px-1">${escHtml(title)} (${list.length} 張)</h4>`;
+      list.forEach(c => {
+        const row = document.createElement('div');
+        row.className = 'neo-box bg-white rounded-2xl p-2 flex items-center gap-3 cursor-pointer';
+        row.onclick = () => openInspectModal(c.id);
+        row.innerHTML = `
+          <img src="${escHtml(c.image)}" draggable="false" class="w-12 h-16 object-contain rounded pointer-events-none">
+          <div class="flex-1 min-w-0">
+            <p class="font-black text-sm truncate">${escHtml(c.member)}</p>
+            <p class="text-xs text-zinc-500 font-bold">${escHtml(c.date || '')} ${c.locationName ? `· 📍 ${escHtml(c.locationName)}` : ''}</p>
+            <p class="text-xs text-zinc-600 truncate mt-0.5">${escHtml(c.note || '')}</p>
+          </div>
+        `;
+        box.appendChild(row);
+      });
+    }
+
+    // --- TAB 4: STATS ---
+    function renderStats() {
+      const idolCounts = getIdolCounts();
+      const favCount = cards.filter(c => c.fav).length;
+      const geoCards = cards.filter(c => typeof c.lat === 'number' && typeof c.lng === 'number');
+      const uniqueLocs = new Set(cards.map(c => (c.locationName || '').trim()).filter(Boolean));
+
+      document.getElementById('statTotalCards').textContent = cards.length;
+      document.getElementById('statTotalIdols').textContent = idolCounts.length;
+      document.getElementById('statTotalFavs').textContent = favCount;
+      document.getElementById('statTotalLocations').textContent = uniqueLocs.size || geoCards.length;
+
+      const topOshiCard = document.getElementById('topOshiHighlightCard');
+      if (idolCounts.length > 0) {
+        const top = idolCounts[0];
+        topOshiCard.classList.remove('hidden');
+        topOshiCard.innerHTML = `
+          <div onclick="filterByMemberInBinder('${escJsAttr(top.member)}')" class="flex items-center gap-3.5 cursor-pointer">
+            <div class="w-20 h-24 rounded-2xl bg-white neo-btn flex items-center justify-center overflow-hidden shrink-0 p-1">
+              ${top.cover ? `<img src="${escHtml(top.cover)}" draggable="false" class="max-h-full max-w-full object-contain rounded pointer-events-none">` : '👑'}
+            </div>
+            <div class="flex-1 min-w-0 space-y-1">
+              <div class="inline-block px-2.5 py-0.5 rounded-full bg-blue-500 text-white text-[10px] font-black">💙 最愛主推 No.1</div>
+              <h4 class="font-black text-lg truncate">${escHtml(top.member)}</h4>
+              <p class="text-xs font-black text-cheki-accent">累積收藏：<span class="text-base">${top.count}</span> 張 Cheki（佔比 ${top.percent}%）</p>
+              <p class="text-[11px] text-zinc-600 font-bold">⭐ 最愛：${top.favCount} 張 ｜ 📅 最新：${escHtml(top.latestDate || '未標註')}</p>
+            </div>
+          </div>
+        `;
+      } else {
+        topOshiCard.classList.add('hidden');
+      }
+
+      setTimeout(() => {
+        renderStatsFootprintMap();
+      }, 80);
+
+      const locMap = {};
+      cards.forEach(c => {
+        const loc = (c.locationName || '').trim();
+        if (loc) locMap[loc] = (locMap[loc] || 0) + 1;
+      });
+      const locList = Object.entries(locMap).sort((a, b) => b[1] - a[1]);
+      const locBox = document.getElementById('locationStatsList');
+      if (locList.length === 0) {
+        locBox.innerHTML = `<p class="text-center text-xs text-zinc-400 font-bold py-1">新增或編輯 Cheki 時可加入「📍 拍攝地點 / 地圖標示」！</p>`;
+      } else {
+        locBox.innerHTML = locList.map(([place, cnt]) => `
+          <div onclick="searchByLocationInBinder('${escJsAttr(place)}')" class="flex justify-between items-center px-3 py-1.5 rounded-xl bg-blue-50/70 border border-blue-200 cursor-pointer text-xs font-black">
+            <span class="truncate">📍 ${escHtml(place)}</span>
+            <span class="text-blue-600 shrink-0">${cnt} 張 Cheki</span>
+          </div>
+        `).join('');
+      }
+
+      const board = document.getElementById('idolStatsLeaderboard');
+      if (idolCounts.length === 0) {
+        board.innerHTML = `<p class="text-center py-6 text-zinc-400 font-bold text-xs">尚無拍立得資料，快去新增第一張 Cheki 吧！</p>`;
+      } else {
+        board.innerHTML = idolCounts.map((item, idx) => {
+          const rankBadge = idx === 0 ? '🥇 No.1' : idx === 1 ? '🥈 No.2' : idx === 2 ? '🥉 No.3' : `#${idx + 1}`;
+          const barColor = idx === 0 ? 'bg-cheki-accent' : idx === 1 ? 'bg-blue-400' : 'bg-amber-400';
+          return `
+            <div onclick="filterByMemberInBinder('${escJsAttr(item.member)}')" class="neo-btn bg-pink-50/60 rounded-2xl p-2.5 flex items-center gap-3 cursor-pointer">
+              <div class="w-12 h-14 rounded-xl bg-white border border-pink-200 flex items-center justify-center overflow-hidden shrink-0">
+                ${item.cover ? `<img src="${escHtml(item.cover)}" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">` : '📸'}
+              </div>
+              <div class="flex-1 min-w-0 space-y-1">
+                <div class="flex justify-between items-center gap-1">
+                  <div class="flex items-center gap-1.5 truncate">
+                    <span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-200 border border-cheki-dark shrink-0">${rankBadge}</span>
+                    <span class="font-black text-sm truncate">${escHtml(item.member)}</span>
+                  </div>
+                  <span class="font-black text-sm text-cheki-accent shrink-0">${item.count} 張</span>
+                </div>
+                <div class="w-full h-2.5 rounded-full bg-white border border-cheki-dark overflow-hidden">
+                  <div class="h-full ${barColor}" style="width: ${item.percent}%"></div>
+                </div>
+                <div class="flex justify-between text-[10px] text-zinc-500 font-bold">
+                  <span>⭐ 最愛 ${item.favCount} 張 · 最新 ${escHtml(item.latestDate || '-')}</span>
+                  <span>佔總數 ${item.percent}%</span>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      const monthlyBox = document.getElementById('monthlyStatsList');
+      const monthlyCounts = getMonthlyCounts();
+      if (monthlyCounts.length === 0) {
+        monthlyBox.innerHTML = `<p class="text-center py-4 text-zinc-400 font-bold text-xs">尚無月份紀錄</p>`;
+      } else {
+        const maxM = Math.max(...monthlyCounts.map(m => m.count), 1);
+        monthlyBox.innerHTML = monthlyCounts.slice(0, 6).map(m => {
+          const w = Math.max(8, Math.round((m.count / maxM) * 100));
+          return `
+            <div class="space-y-1">
+              <div class="flex justify-between text-xs font-black">
+                <span>🗓️ ${m.month}</span>
+                <span class="text-blue-600">${m.count} 張</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-blue-50 border border-blue-200 overflow-hidden">
+                <div class="h-full bg-blue-400 rounded-full" style="width: ${w}%"></div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    function renderStatsFootprintMap() {
+      const container = document.getElementById('statsFootprintMap');
+      if (!container || typeof L === 'undefined') return;
+
+      if (!statsMapInstance) {
+        statsMapInstance = L.map('statsFootprintMap').setView([35.6812, 139.7671], 5);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '© OpenStreetMap'
+        }).addTo(statsMapInstance);
+        statsMapMarkersLayer = L.layerGroup().addTo(statsMapInstance);
+      } else {
+        statsMapInstance.invalidateSize();
+        statsMapMarkersLayer.clearLayers();
+      }
+
+      const bounds = [];
+      const scopedCards = typeof getStatsTimeFilteredCards === 'function' ? getStatsTimeFilteredCards() : cards;
+      scopedCards.forEach(c => {
+        if (typeof c.lat === 'number' && typeof c.lng === 'number') {
+          bounds.push([c.lat, c.lng]);
+          const marker = L.marker([c.lat, c.lng]);
+          const popupHtml = `
+            <div style="text-align:center; min-width:110px; cursor:pointer;" onclick="openInspectModal(${Number(c.id) || 0})">
+              <img src="${escHtml(c.image)}" style="height:75px; width:auto; margin:0 auto 4px; border-radius:6px; object-fit:contain;" />
+              <div style="font-weight:900; font-size:12px;">${escHtml(c.member || '')}</div>
+              <div style="font-size:10px; color:#2563eb; font-weight:700;">📍 ${escHtml(c.locationName || '標記地點')}</div>
+              <div style="font-size:10px; color:#666;">${escHtml(c.date || '')}</div>
+            </div>
+          `;
+          marker.bindPopup(popupHtml);
+          statsMapMarkersLayer.addLayer(marker);
+        }
+      });
+
+      if (bounds.length > 0) {
+        statsMapInstance.fitBounds(bounds, { padding: [25, 25], maxZoom: 14 });
+      }
+    }
+
+    function fitAllMarkersOnStatsMap() {
+      renderStatsFootprintMap();
+    }
+
+    function searchByLocationInBinder(locName) {
+      document.getElementById('searchInput').value = locName;
+      selectedAlbumFilter = 'ALL';
+      selectedMemberFilter = 'ALL';
+      executeSearch(true);
+      switchTab('binder');
+    }
+
+    // --- TAB 5: DESK ---
+    function renderDesk() {
+      applyDeskBgVisuals();
+      const canvas = document.getElementById('deskCanvas');
+      const cardsLayer = document.getElementById('deskCardsLayer');
+      if (!canvas || !cardsLayer) return;
+      cardsLayer.innerHTML = '';
+
+      const rect = canvas.getBoundingClientRect();
+      const cw = rect.width || 360;
+      const ch = rect.height || 480;
+      const defaultScale = (deskBgConfig.defaultCardScale || 100) / 100;
+
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+      const deskCards = q ? cards.filter(c => cardMatchesSearchQuery(c, q)) : cards;
+
+      let maxBottomY = ch;
+
+      deskCards.forEach((card, idx) => {
+        if (typeof card.deskX !== 'number') {
+          card.deskX = 20 + ((idx * 45) % Math.max(80, cw - 150));
+          card.deskY = 20 + ((idx * 55) % Math.max(100, ch - 190));
+          card.deskRot = (idx % 2 === 0 ? 1 : -1) * (4 + (idx * 3) % 10);
+          card.deskScale = defaultScale;
+          card.deskZ = idx + 1;
+        }
+        if (typeof card.deskFlipped !== 'boolean') card.deskFlipped = false;
+
+        const curScale = card.deskScale || defaultScale;
+        const baseW = getDeskCardBaseWidth(card);
+        const baseH = getDeskCardBaseHeight(card);
+
+        if (card.deskY + Math.round(baseH * curScale) + 20 > maxBottomY) {
+          maxBottomY = card.deskY + Math.round(baseH * curScale) + 20;
+        }
+
+        const el = document.createElement('div');
+        el.dataset.id = card.id;
+        el.dataset.landscape = card.isLandscape ? '1' : '0';
+        el.className = `desk-card-node absolute perspective-1000 select-none touch-none cursor-grab origin-top-left ${selectedDeskCardId === card.id ? 'desk-card-selected' : ''}`;
+        el.style.width = `${baseW}px`;
+        el.style.left = `${card.deskX}px`;
+        el.style.top = `${card.deskY}px`;
+        el.style.zIndex = card.deskZ || 1;
+        el.style.transform = `rotate(${card.deskRot || 0}deg) scale(${curScale})`;
+
+        const backColor = card.backColor || '#60A5FA';
+        const textColor = getContrastTextColor(backColor);
+        const backText = (card.note && card.note.trim()) ? card.note : `${card.member || 'Cheki'}`;
+
+        el.innerHTML = `
+          <div class="desk-flip-inner transform-style-3d relative w-full ${card.deskFlipped ? 'rotate-y-180' : ''}">
+            <div class="backface-hidden w-full">
+              <img src="${escHtml(card.image)}" draggable="false" class="desk-card-img w-full h-auto block rounded-lg shadow-xl pointer-events-none">
+            </div>
+            <div class="backface-hidden rotate-y-180 absolute inset-0 rounded-xl shadow-xl p-3 flex flex-col justify-between items-center text-center pointer-events-none border border-white/40" style="background-color: ${escHtml(backColor)}; color: ${escHtml(textColor)};">
+              <div class="text-[9px] font-bold opacity-85 w-full flex justify-between gap-1">
+                <span>${escHtml(card.date || '')}</span>
+                <span class="truncate">${card.locationName ? `📍${escHtml(card.locationName)}` : ''}</span>
+              </div>
+              <div class="font-marker font-bold text-sm leading-snug line-clamp-4 break-words my-auto px-1">${escHtml(backText)}</div>
+              <div class="text-[10px] font-black opacity-90 w-full text-right">${escHtml(card.member || '')}</div>
+            </div>
+          </div>
+        `;
+
+        const imgEl = el.querySelector('.desk-card-img');
+        const syncDeskCardAspect = () => {
+          if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) return;
+          const rawRatio = imgEl.naturalWidth / imgEl.naturalHeight;
+          const clampedRatio = Math.min(1.85, Math.max(0.55, rawRatio));
+          el.style.setProperty('--desk-card-ratio', clampedRatio.toFixed(4));
+          const isLand = imgEl.naturalWidth > imgEl.naturalHeight * 1.05;
+          el.dataset.landscape = isLand ? '1' : '0';
+          if (card.isLandscape !== isLand) {
+            card.isLandscape = isLand;
+            el.style.width = `${getDeskCardBaseWidth(card)}px`;
+            saveCardToDB(card);
+          }
+        };
+        imgEl.onload = syncDeskCardAspect;
+        if (imgEl.complete && imgEl.naturalWidth > 0) syncDeskCardAspect();
+
+        attachDeskCardInteractions(el, card);
+        cardsLayer.appendChild(el);
+      });
+
+      cardsLayer.style.height = `${Math.max(ch, maxBottomY + 60)}px`;
+    }
+
+    function bringCardToFront(card, el) {
+      selectedDeskCardId = card.id;
+      const maxZ = cards.reduce((m, c) => Math.max(m, c.deskZ || 1), 1);
+      card.deskZ = maxZ + 1;
+      el.style.zIndex = card.deskZ;
+
+      document.querySelectorAll('#deskCardsLayer > .desk-card-node').forEach(node => {
+        node.classList.toggle('desk-card-selected', Number(node.dataset.id) === card.id);
+      });
+      document.getElementById('deskSelectedName').textContent = card.member || '未命名';
+      const selBadge = document.getElementById('deskSelectedScaleBadge');
+      if (selBadge) selBadge.textContent = `${Math.round((card.deskScale || 1) * 100)}%`;
+    }
+
+    function flipSelectedDeskCard() {
+      if (!selectedDeskCardId) return;
+      const card = cards.find(c => c.id === selectedDeskCardId);
+      if (!card) return;
+      card.deskFlipped = !card.deskFlipped;
+      const el = document.querySelector(`#deskCardsLayer > div[data-id="${card.id}"] .desk-flip-inner`);
+      if (el) el.classList.toggle('rotate-y-180', card.deskFlipped);
+      saveCardToDB(card);
+    }
+
+function scatterDeskCards() {
+      const canvas = document.getElementById('deskCanvas');
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+      const targetList = q ? cards.filter(c => cardMatchesSearchQuery(c, q)) : cards;
+      const total = targetList.length;
+      if (total === 0) return;
+
+      // 1. 根據目前桌布實際大小與縮放比例 (Zoom & Pan)，計算整個可視桌布座標範圍
+      const zoomRatio = (deskBgConfig.zoom || 100) / 100;
+      const panX = deskBgConfig.panX || 0;
+      const panY = deskBgConfig.panY || 0;
+      const viewLeft = -panX / zoomRatio;
+      const viewTop = -panY / zoomRatio;
+      const viewW = (rect.width || 360) / zoomRatio;
+      const viewH = (rect.height || 480) / zoomRatio;
+
+      // 2. 採用「均勻網格分區 + 隨機微調」演算法，令 Cheki 平均散佈在整張桌布，不再擠在中間
+      const aspect = viewW / Math.max(1, viewH);
+      const cols = Math.max(2, Math.ceil(Math.sqrt(total * aspect)));
+      const rows = Math.max(2, Math.ceil(total / cols));
+
+      const slots = [];
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          slots.push({ r, c });
+        }
+      }
+      // 隨機洗牌分區位置
+      for (let i = slots.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [slots[i], slots[j]] = [slots[j], slots[i]];
+      }
+
+      const defaultScale = (deskBgConfig.defaultCardScale || 100) / 100;
+      const pad = Math.round(10 / zoomRatio);
+
+      targetList.forEach((card, i) => {
+        const sc = card.deskScale || defaultScale;
+        const cardW = Math.round(getDeskCardBaseWidth(card) * sc);
+        const cardH = Math.round(getDeskCardBaseHeight(card) * sc);
+
+        const usableW = Math.max(20, viewW - cardW - pad * 2);
+        const usableH = Math.max(20, viewH - cardH - pad * 2);
+        const cellW = usableW / cols;
+        const cellH = usableH / rows;
+
+        const slot = slots[i % slots.length];
+        const jitterX = (Math.random() - 0.5) * cellW * 0.85;
+        const jitterY = (Math.random() - 0.5) * cellH * 0.85;
+
+        const rawX = viewLeft + pad + (slot.c + 0.5) * cellW + jitterX;
+        const rawY = viewTop + pad + (slot.r + 0.5) * cellH + jitterY;
+
+        card.deskX = Math.round(Math.max(viewLeft + pad, Math.min(viewLeft + pad + usableW, rawX)));
+        card.deskY = Math.round(Math.max(viewTop + pad, Math.min(viewTop + pad + usableH, rawY)));
+        card.deskRot = Math.floor(Math.random() * 32) - 16;
+        card.deskZ = i + 1;
+        saveCardToDB(card);
+      });
+      renderDesk();
+    }
+
+    function neatArrangeDeskCards() {
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+      const targetList = q ? cards.filter(c => cardMatchesSearchQuery(c, q)) : cards;
+      if (targetList.length === 0) return;
+
+      const canvas = document.getElementById('deskCanvas');
+      const rect = canvas.getBoundingClientRect();
+      const zoomRatio = (deskBgConfig.zoom || 100) / 100;
+      const panX = deskBgConfig.panX || 0;
+      const panY = deskBgConfig.panY || 0;
+
+      // 根據目前桌布可視寬度與左上角起點進行整齊排列
+      const viewLeft = Math.round(-panX / zoomRatio);
+      const viewTop = Math.round(-panY / zoomRatio);
+      const viewW = (rect.width || 360) / zoomRatio;
+
+      const targetScale = (deskBgConfig.defaultCardScale || 100) / 100;
+      const gap = Math.max(6, Math.round(10 * targetScale));
+      const padX = Math.round(10 / zoomRatio);
+      let curX = viewLeft + padX;
+      let curY = viewTop + Math.round(12 / zoomRatio);
+      let rowMaxH = 0;
+
+      targetList.forEach((c, i) => {
+        c.deskScale = targetScale;
+        const cardW = Math.round(getDeskCardBaseWidth(c) * targetScale);
+        const cardH = Math.round(getDeskCardBaseHeight(c) * targetScale);
+
+        if (curX > viewLeft + padX && curX + cardW > viewLeft + viewW - padX) {
+          curX = viewLeft + padX;
+          curY += rowMaxH + gap;
+          rowMaxH = 0;
+        }
+
+        c.deskX = Math.round(curX);
+        c.deskY = Math.round(curY);
+        c.deskRot = 0;
+        c.deskZ = i + 1;
+
+        curX += cardW + gap;
+        if (cardH > rowMaxH) rowMaxH = cardH;
+        saveCardToDB(c);
+      });
+      renderDesk();
+    }
+
+    // =========================================================================
+    // 📸 LIVE CAMERA SCANNER
+    // =========================================================================
+    async function openLiveCameraScanner() {
+      const modal = document.getElementById('liveCameraModal');
+      modal.classList.remove('hidden');
+      dualShotFirstCanvas = null;
+      document.getElementById('dualShotGhostImg').classList.add('hidden');
+      document.getElementById('dualShotStepHint').textContent = dualShotEnabled ? '第 1 步：微傾拍第 1 張' : '';
+      await startCameraStream();
+    }
+
+    async function startCameraStream() {
+      stopCameraStream();
+      const reqSeq = _cameraStreamReqSeq;
+      const isCameraStale = () => {
+        const m = document.getElementById('liveCameraModal');
+        return reqSeq !== _cameraStreamReqSeq || !m || m.classList.contains('hidden');
+      };
+      if (!navigator.mediaDevices?.getUserMedia) {
+        if (!isCameraStale()) {
+          closeLiveCameraScanner();
+          document.getElementById('cameraDirectInput')?.click();
+        }
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: useFrontCamera ? 'user' : { ideal: 'environment' },
+            width: { ideal: 3840, min: 1280 },
+            height: { ideal: 2160, min: 720 },
+            advanced: [{ focusMode: 'continuous' }]
+          },
+          audio: false
+        });
+        if (isCameraStale()) {
+          try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+          return;
+        }
+        cameraStream = stream;
+        const video = document.getElementById('cameraVideo');
+        if (!video) {
+          try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+          cameraStream = null;
+          return;
+        }
+        video.srcObject = stream;
+        video.onloadedmetadata = () => {
+          if (isCameraStale() || cameraStream !== stream) return;
+          setCameraZoom(currentCameraZoom);
+          startLiveGlareCheckLoop();
+        };
+      } catch (err) {
+        if (!isCameraStale()) {
+          closeLiveCameraScanner();
+          document.getElementById('cameraDirectInput')?.click();
+        }
+      }
+    }
+
+    async function setCameraZoom(z) {
+      currentCameraZoom = z;
+      [1, 1.5, 2].forEach(lvl => {
+        const id = lvl === 1.5 ? 'camZoomBtn15' : `camZoomBtn${lvl}`;
+        const btn = document.getElementById(id);
+        if (btn) {
+          btn.className = (lvl === z)
+            ? 'px-2.5 py-1 rounded-lg text-[11px] font-black bg-emerald-400 text-zinc-950'
+            : 'px-2.5 py-1 rounded-lg text-[11px] font-black text-white';
+        }
+      });
+
+      const video = document.getElementById('cameraVideo');
+      hardwareZoomSupported = false;
+      if (cameraStream) {
+        const track = cameraStream.getVideoTracks()[0];
+        if (track && typeof track.getCapabilities === 'function') {
+          try {
+            const caps = track.getCapabilities();
+            if (caps.zoom) {
+              const targetZ = Math.min(caps.zoom.max, Math.max(caps.zoom.min, z));
+              await track.applyConstraints({ advanced: [{ zoom: targetZ }] });
+              hardwareZoomSupported = true;
+              if (video) video.style.transform = 'scale(1)';
+              return;
+            }
+          } catch (_) {}
+        }
+      }
+      if (video) {
+        video.style.transform = `scale(${z})`;
+      }
+    }
+
+    function toggleDualShotAntiGlare() {
+      dualShotEnabled = !dualShotEnabled;
+      dualShotFirstCanvas = null;
+      document.getElementById('dualShotGhostImg').classList.add('hidden');
+      const btn = document.getElementById('dualShotToggleBtn');
+      const hint = document.getElementById('dualShotStepHint');
+      if (dualShotEnabled) {
+        btn.textContent = '✨ 雙拍消反光: 開啟';
+        btn.className = 'px-3 py-1.5 rounded-xl bg-amber-400 text-zinc-950 border border-amber-200 text-[11px] font-black';
+        hint.textContent = '第 1 步：微傾拍第 1 張';
+      } else {
+        btn.textContent = '✨ 雙拍消反光: 關';
+        btn.className = 'px-3 py-1.5 rounded-xl bg-zinc-800 border border-zinc-600 text-white text-[11px] font-black';
+        hint.textContent = '';
+      }
+    }
+
+    function captureZoomedVideoFrame(video) {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const z = hardwareZoomSupported ? 1 : (currentCameraZoom || 1);
+      const cropW = Math.round(vw / z);
+      const cropH = Math.round(vh / z);
+      const sx = Math.round((vw - cropW) / 2);
+      const sy = Math.round((vh - cropH) / 2);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = cropW;
+      canvas.height = cropH;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, cropW, cropH);
+      return canvas;
+    }
+
+    function startLiveGlareCheckLoop() {
+      if (liveGlareInterval) clearInterval(liveGlareInterval);
+      const video = document.getElementById('cameraVideo');
+      const glareBadge = document.getElementById('glareWarningBadge');
+
+      liveGlareInterval = setInterval(() => {
+        if (!video || !video.videoWidth || !video.videoHeight) return;
+        const sw = 120, sh = 120;
+        const c = document.createElement('canvas');
+        c.width = sw; c.height = sh;
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(video, 0, 0, sw, sh);
+        const data = ctx.getImageData(30, 25, 60, 70).data;
+
+        let glareCount = 0;
+        const total = data.length / 4;
+        for (let i = 0; i < data.length; i += 4) {
+          const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          if (lum > 246) glareCount++;
+        }
+        const hasGlare = (glareCount / total) > 0.05;
+
+        if (glareBadge) {
+          if (hasGlare) {
+            glareBadge.textContent = '⚠️ 偵測到反光亮斑！請微傾手機 15° 避開眩光';
+            glareBadge.className = 'w-full py-1 px-3 rounded-xl bg-amber-500 text-zinc-950 border border-amber-200 text-[11px] font-black text-center animate-pulse';
+          } else {
+            glareBadge.textContent = '✨ 光線理想（無明顯眩光，拍後可四點拉直對齊白邊）';
+            glareBadge.className = 'w-full py-1 px-3 rounded-xl bg-zinc-800/90 text-emerald-300 border border-zinc-700 text-[11px] font-black text-center';
+          }
+        }
+      }, 300);
+    }
+
+    function stopCameraStream() {
+      _cameraStreamReqSeq++;
+      if (liveGlareInterval) {
+        clearInterval(liveGlareInterval);
+        liveGlareInterval = null;
+      }
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+        cameraStream = null;
+      }
+      const video = document.getElementById('cameraVideo');
+      if (video) {
+        video.onloadedmetadata = null;
+        video.srcObject = null;
+      }
+    }
+
+    function closeLiveCameraScanner() {
+      stopCameraStream();
+      dualShotFirstCanvas = null;
+      document.getElementById('liveCameraModal').classList.add('hidden');
+    }
+
+    window.addEventListener('pagehide', () => {
+      stopCameraStream();
+    });
+
+    function switchCameraFacing() {
+      useFrontCamera = !useFrontCamera;
+      startCameraStream();
+    }
+
+    
+
+    function captureLivePhoto() {
+      const video = document.getElementById('cameraVideo');
+      if (!video.videoWidth) return;
+      const frameCanvas = captureZoomedVideoFrame(video);
+
+      if (dualShotEnabled) {
+        if (!dualShotFirstCanvas) {
+          dualShotFirstCanvas = frameCanvas;
+          const ghost = document.getElementById('dualShotGhostImg');
+          ghost.src = frameCanvas.toDataURL('image/jpeg', 0.85);
+          ghost.classList.remove('hidden');
+          document.getElementById('dualShotStepHint').textContent = '📸 已拍第1張！請微調角度避開反光，再按快門合成';
+          return;
+        } else {
+          const blended = blendDualShotAntiGlare(dualShotFirstCanvas, frameCanvas);
+          dualShotFirstCanvas = null;
+          document.getElementById('dualShotGhostImg').classList.add('hidden');
+          const dataUrl = blended.toDataURL('image/jpeg', 0.96);
+          closeLiveCameraScanner();
+          compressAndSetImage(dataUrl, true);
+          return;
+        }
+      }
+
+      const dataUrl = frameCanvas.toDataURL('image/jpeg', 0.96);
+      closeLiveCameraScanner();
+      compressAndSetImage(dataUrl, true);
+    }
+
+    // =========================================================================
+    // 📐 4-POINT PERSPECTIVE HOMOGRAPHY WARP
+    // =========================================================================
+    function setRectToQuadCorners(left, top, right, bottom) {
+      cropCorners = {
+        nw: { x: left, y: top },
+        ne: { x: right, y: top },
+        se: { x: right, y: bottom },
+        sw: { x: left, y: bottom }
+      };
+    }
+
+    function openCropperModal() {
+      const baseSrc = uncroppedOriginalDataUrl || rawUploadDataUrl || currentUploadDataUrl;
+      if (!baseSrc) return;
+      const modal = document.getElementById('cropperModal');
+      const img = document.getElementById('cropTargetImg');
+      cropFineRotDeg = 0;
+      const rotSlider = document.getElementById('cropFineRotSlider');
+      const rotLabel = document.getElementById('fineRotLabel');
+      if (rotSlider) rotSlider.value = 0;
+      if (rotLabel) rotLabel.textContent = '0°';
+
+      const baseImg = new Image();
+      baseImg.onload = () => {
+        cropBaseUnrotatedImg = baseImg;
+        img.onload = () => {
+          setCropPresetRatio(54, 86);
+        };
+        img.src = baseSrc;
+      };
+      baseImg.src = baseSrc;
+      modal.classList.remove('hidden');
+    }
+
+    
+    function setCropPresetRatio(wRatio, hRatio) {
+      const img = document.getElementById('cropTargetImg');
+      if (!img || !img.naturalWidth) return;
+      const targetAspect = wRatio / hRatio;
+      const imgAspect = img.naturalWidth / img.naturalHeight;
+
+      let boxWPercent, boxHPercent;
+      if (imgAspect > targetAspect) {
+        boxHPercent = 80;
+        boxWPercent = (boxHPercent * targetAspect) / imgAspect;
+      } else {
+        boxWPercent = 80;
+        boxHPercent = (boxWPercent * imgAspect) / targetAspect;
+      }
+      boxWPercent = Math.min(92, Math.max(25, boxWPercent));
+      boxHPercent = Math.min(92, Math.max(25, boxHPercent));
+
+      const left = Math.round((50 - boxWPercent / 2) * 10) / 10;
+      const right = Math.round((50 + boxWPercent / 2) * 10) / 10;
+      const top = Math.round((50 - boxHPercent / 2) * 10) / 10;
+      const bottom = Math.round((50 + boxHPercent / 2) * 10) / 10;
+      setRectToQuadCorners(left, top, right, bottom);
+      updateCropBoxUI(`📏 標準 ${wRatio}×${hRatio}mm 比例（拉動四角對準白邊）`);
+    }
+
+    function setCropFullImage() {
+      setRectToQuadCorners(0.5, 0.5, 99.5, 99.5);
+      updateCropBoxUI('🔲 原圖 100% 範圍（不裁切）');
+    }
+
+    function closeCropperModal() {
+      document.getElementById('cropperModal').classList.add('hidden');
+      document.getElementById('cropLoupe').classList.add('hidden');
+    }
+
+    function lerpPoint(pA, pB, t) {
+      return { x: pA.x + (pB.x - pA.x) * t, y: pA.y + (pB.y - pA.y) * t };
+    }
+
+    function bilerpQuad(nw, ne, se, sw, u, v) {
+      const topP = lerpPoint(nw, ne, u);
+      const botP = lerpPoint(sw, se, u);
+      return lerpPoint(topP, botP, v);
+    }
+
+    function updateCropBoxUI(customLabel) {
+      const { nw, ne, se, sw } = cropCorners;
+
+      const maskPath = document.getElementById('cropMaskPath');
+      const outerPoly = document.getElementById('cropOuterPoly');
+      const innerPoly = document.getElementById('cropInnerGuidePoly');
+
+      if (maskPath) {
+        maskPath.setAttribute('d', `M0,0 L100,0 L100,100 L0,100 Z M${nw.x},${nw.y} L${ne.x},${ne.y} L${se.x},${se.y} L${sw.x},${sw.y} Z`);
+      }
+      if (outerPoly) {
+        outerPoly.setAttribute('points', `${nw.x},${nw.y} ${ne.x},${ne.y} ${se.x},${se.y} ${sw.x},${sw.y}`);
+      }
+      if (innerPoly) {
+        const inNW = bilerpQuad(nw, ne, se, sw, 0.075, 0.08);
+        const inNE = bilerpQuad(nw, ne, se, sw, 0.925, 0.08);
+        const inSE = bilerpQuad(nw, ne, se, sw, 0.925, 0.79);
+        const inSW = bilerpQuad(nw, ne, se, sw, 0.075, 0.79);
+        innerPoly.setAttribute('points', `${inNW.x.toFixed(1)},${inNW.y.toFixed(1)} ${inNE.x.toFixed(1)},${inNE.y.toFixed(1)} ${inSE.x.toFixed(1)},${inSE.y.toFixed(1)} ${inSW.x.toFixed(1)},${inSW.y.toFixed(1)}`);
+      }
+
+      const setPos = (id, pt) => {
+        const el = document.getElementById(id);
+        if (el) { el.style.left = `${pt.x}%`; el.style.top = `${pt.y}%`; }
+      };
+      setPos('handleNW', nw);
+      setPos('handleNE', ne);
+      setPos('handleSE', se);
+      setPos('handleSW', sw);
+
+      setPos('handleN', lerpPoint(nw, ne, 0.5));
+      setPos('handleS', lerpPoint(sw, se, 0.5));
+      setPos('handleW', lerpPoint(nw, sw, 0.5));
+      setPos('handleE', lerpPoint(ne, se, 0.5));
+
+      const centerHandle = document.getElementById('cropCenterMoveHandle');
+      if (centerHandle) {
+        const minX = Math.max(nw.x, sw.x) + 6;
+        const maxX = Math.min(ne.x, se.x) - 6;
+        const minY = Math.max(nw.y, ne.y) + 6;
+        const maxY = Math.min(sw.y, se.y) - 6;
+        if (maxX > minX && maxY > minY) {
+          centerHandle.style.left = `${minX}%`;
+          centerHandle.style.top = `${minY}%`;
+          centerHandle.style.width = `${maxX - minX}%`;
+          centerHandle.style.height = `${maxY - minY}%`;
+        }
+      }
+
+      const img = document.getElementById('cropTargetImg');
+      const indicator = document.getElementById('cropSizeIndicator');
+      if (img && img.naturalWidth && indicator) {
+        const topW = Math.hypot((ne.x - nw.x) * img.naturalWidth, (ne.y - nw.y) * img.naturalHeight) / 100;
+        const leftH = Math.hypot((sw.x - nw.x) * img.naturalWidth, (sw.y - nw.y) * img.naturalHeight) / 100;
+        const sizeDesc = classifyChekiDimension(topW, leftH);
+        indicator.textContent = customLabel || `💎 輸出畫質：${sizeDesc}`;
+      }
+    }
+
+    function updateMagnifierLoupe(pctX, pctY, labelText) {
+      const loupe = document.getElementById('cropLoupe');
+      const canvas = document.getElementById('cropLoupeCanvas');
+      const img = document.getElementById('cropTargetImg');
+      if (!loupe || !canvas || !img || !img.naturalWidth) return;
+
+      loupe.classList.remove('hidden');
+      if (pctX < 45 && pctY < 45) {
+        loupe.style.left = 'auto';
+        loupe.style.right = '8px';
+      } else {
+        loupe.style.right = 'auto';
+        loupe.style.left = '8px';
+      }
+
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, 112, 112);
+
+      const srcX = (pctX / 100) * img.naturalWidth;
+      const srcY = (pctY / 100) * img.naturalHeight;
+      const radius = Math.max(28, Math.round(Math.min(img.naturalWidth, img.naturalHeight) * 0.06));
+
+      ctx.drawImage(
+        img,
+        srcX - radius, srcY - radius, radius * 2, radius * 2,
+        0, 0, 112, 112
+      );
+      const tag = document.getElementById('cropLoupeCornerTag');
+      if (tag) tag.textContent = labelText || '';
+    }
+
+    (function initCropHandles() {
+      let activeHandle = null;
+      let startMouseX = 0, startMouseY = 0;
+      let startCorners = null;
+
+      const workspace = document.getElementById('cropWorkspace');
+      if (workspace) {
+        workspace.addEventListener('touchstart', (e) => {
+          if (e.target.closest('.crop-handle')) {
+            e.preventDefault();
+          }
+        }, { passive: false });
+      }
+
+      window.addEventListener('pointerdown', (e) => {
+        const handleEl = e.target.closest('.crop-handle');
+        if (!handleEl) return;
+        e.preventDefault();
+        e.stopPropagation();
+        activeHandle = handleEl.dataset.handle;
+        startMouseX = e.clientX;
+        startMouseY = e.clientY;
+        startCorners = JSON.parse(JSON.stringify(cropCorners));
+        try { handleEl.setPointerCapture(e.pointerId); } catch (_) {}
+      }, { passive: false });
+
+      window.addEventListener('pointermove', (e) => {
+        if (!activeHandle) return;
+        e.preventDefault();
+        const wrapper = document.getElementById('cropImgWrapper');
+        const rect = wrapper.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+
+        const px = Math.max(0.5, Math.min(99.5, ((e.clientX - rect.left) / rect.width) * 100));
+        const py = Math.max(0.5, Math.min(99.5, ((e.clientY - rect.top) / rect.height) * 100));
+        const dxPct = ((e.clientX - startMouseX) / rect.width) * 100;
+        const dyPct = ((e.clientY - startMouseY) / rect.height) * 100;
+
+        if (activeHandle === 'nw' || activeHandle === 'ne' || activeHandle === 'se' || activeHandle === 'sw') {
+          cropCorners[activeHandle] = { x: Math.round(px * 10) / 10, y: Math.round(py * 10) / 10 };
+          updateMagnifierLoupe(px, py, activeHandle.toUpperCase());
+        } else if (activeHandle === 'n') {
+          cropCorners.nw.y = Math.max(0.5, Math.min(95, startCorners.nw.y + dyPct));
+          cropCorners.ne.y = Math.max(0.5, Math.min(95, startCorners.ne.y + dyPct));
+          updateMagnifierLoupe((cropCorners.nw.x + cropCorners.ne.x) / 2, cropCorners.nw.y, 'TOP');
+        } else if (activeHandle === 's') {
+          cropCorners.sw.y = Math.max(5, Math.min(99.5, startCorners.sw.y + dyPct));
+          cropCorners.se.y = Math.max(5, Math.min(99.5, startCorners.se.y + dyPct));
+          updateMagnifierLoupe((cropCorners.sw.x + cropCorners.se.x) / 2, cropCorners.sw.y, 'BOT');
+        } else if (activeHandle === 'w') {
+          cropCorners.nw.x = Math.max(0.5, Math.min(95, startCorners.nw.x + dxPct));
+          cropCorners.sw.x = Math.max(0.5, Math.min(95, startCorners.sw.x + dxPct));
+          updateMagnifierLoupe(cropCorners.nw.x, (cropCorners.nw.y + cropCorners.sw.y) / 2, 'LEFT');
+        } else if (activeHandle === 'e') {
+          cropCorners.ne.x = Math.max(5, Math.min(99.5, startCorners.ne.x + dxPct));
+          cropCorners.se.x = Math.max(5, Math.min(99.5, startCorners.se.x + dxPct));
+          updateMagnifierLoupe(cropCorners.ne.x, (cropCorners.ne.y + cropCorners.se.y) / 2, 'RIGHT');
+        } else if (activeHandle === 'move') {
+          ['nw', 'ne', 'se', 'sw'].forEach(k => {
+            cropCorners[k].x = Math.max(0.5, Math.min(99.5, startCorners[k].x + dxPct));
+            cropCorners[k].y = Math.max(0.5, Math.min(99.5, startCorners[k].y + dyPct));
+          });
+        }
+
+        updateCropBoxUI();
+      }, { passive: false });
+
+      const endDrag = () => {
+        activeHandle = null;
+        const loupe = document.getElementById('cropLoupe');
+        if (loupe) loupe.classList.add('hidden');
+      };
+      window.addEventListener('pointerup', endDrag);
+      window.addEventListener('pointercancel', endDrag);
+    })();
+
+    let filterDebounceTimer = null;
+    let _filterPreviewSeq = 0;
+    let _filterPreviewPendingPromise = null;
+    let _isSavingCard = false;
+
+    function cancelPendingFilterPreview() {
+      _filterPreviewSeq++;
+      if (filterDebounceTimer) {
+        clearTimeout(filterDebounceTimer);
+        filterDebounceTimer = null;
+      }
+      _filterPreviewPendingPromise = null;
+    }
+    // --- INSPECT MODAL ---
+    function openInspectModal(id) {
+      const card = cards.find(c => c.id === id);
+      if (!card) return;
+      inspectingCardId = id;
+      document.getElementById('inspectMemberTitle').textContent = card.member || '未命名';
+      document.getElementById('inspectImg').src = card.image;
+      document.getElementById('inspectBackDate').textContent = card.date || '';
+      document.getElementById('inspectBackLocation').textContent = card.locationName ? `📍 ${card.locationName}` : '';
+      document.getElementById('inspectBackNote').textContent = card.note || '（尚無背面筆記）';
+      document.getElementById('inspectBackMember').textContent = card.member || '';
+
+      const backCard = document.getElementById('inspectBackCard');
+      const bg = card.backColor || '#60A5FA';
+      backCard.style.backgroundColor = bg;
+      backCard.style.color = getContrastTextColor(bg);
+
+      renderInspectAlbumBadges(card);
+
+      const locBox = document.getElementById('inspectLocationBadgeBox');
+      if (card.locationName || (typeof card.lat === 'number' && typeof card.lng === 'number')) {
+        const query = (typeof card.lat === 'number' && typeof card.lng === 'number')
+          ? `${card.lat},${card.lng}`
+          : encodeURIComponent(card.locationName);
+        const label = card.locationName || `${card.lat}, ${card.lng}`;
+        locBox.innerHTML = `
+          <a href="https://www.google.com/maps/search/?api=1&query=${escHtml(query)}" target="_blank" class="inline-flex items-center gap-1 px-3 py-0.5 rounded-full bg-blue-500/80 text-white border border-blue-300 text-[11px] font-black">
+            📍 ${escHtml(label)} (點此開啟地圖)
+          </a>
+        `;
+      } else {
+        locBox.innerHTML = '';
+      }
+
+      document.getElementById('inspectFlipInner').classList.remove('rotate-y-180');
+      document.getElementById('inspectFavBtn').style.opacity = card.fav ? '1' : '0.4';
+      document.getElementById('inspectModal').classList.remove('hidden');
+    }
+
+    function renderInspectAlbumBadges(card) {
+      const box = document.getElementById('inspectAlbumsBadges');
+      if (!box) return;
+      const cardAlbs = getCardAlbums(card);
+      box.innerHTML = cardAlbs.map(a => `
+        <span onclick="openQuickMoveAlbumsModal()" class="cursor-pointer px-2.5 py-0.5 rounded-full bg-white/20 text-white border border-white/40 text-[11px] font-bold">
+          📁 ${escHtml(a)}
+        </span>
+      `).join('');
+    }
+
+    function closeInspectModal() {
+      document.getElementById('inspectModal').classList.add('hidden');
+      inspectingCardId = null;
+    }
+
+    function toggleInspectFlip() {
+      document.getElementById('inspectFlipInner').classList.toggle('rotate-y-180');
+    }
+
+    async function toggleInspectFav() {
+      const card = cards.find(c => c.id === inspectingCardId);
+      if (!card) return;
+      card.fav = !card.fav;
+      document.getElementById('inspectFavBtn').style.opacity = card.fav ? '1' : '0.4';
+      await saveCardToDB(card);
+      updateHeaderStats();
+      renderCurrentTab();
+    }
+
+    async function deleteInspectCard() {
+      if (!confirm('確定要刪除這張拍立得嗎？')) return;
+      const ok = await deleteCardFromDB(inspectingCardId);
+      if (!ok) return;
+      cards = cards.filter(c => c.id !== inspectingCardId);
+      closeInspectModal();
+      updateHeaderStats();
+      renderCurrentTab();
+    }
+    
+    // --- ADD / EDIT MODAL ---
+    function renderEditAlbumPills() {
+      const container = document.getElementById('editAlbumPillsContainer');
+      container.innerHTML = '';
+      albums.forEach(alb => {
+        const active = editingSelectedAlbums.has(alb);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `px-3 py-1 rounded-full text-xs font-black border-2 border-cheki-dark transition ${active ? 'bg-cheki-accent text-white' : 'bg-zinc-100 text-zinc-600'}`;
+        btn.textContent = `${active ? '✓ ' : ''}${alb}`;
+        btn.onclick = () => {
+          if (editingSelectedAlbums.has(alb)) {
+            if (editingSelectedAlbums.size > 1) editingSelectedAlbums.delete(alb);
+          } else {
+            editingSelectedAlbums.add(alb);
+          }
+          renderEditAlbumPills();
+        };
+        container.appendChild(btn);
+      });
+    }
+
+    function populateMemberSuggestions() {
+      const sugBox = document.getElementById('quickMemberSuggestions');
+      const existingNames = [...new Set(['遠藤まりん', ...cards.map(c => (c.member || '').trim()).filter(Boolean)])];
+      sugBox.innerHTML = existingNames.map(name => `
+        <button type="button" onclick="document.getElementById('cardMemberInput').value='${escJsAttr(name)}'" class="px-2.5 py-0.5 rounded-full bg-pink-100 border border-pink-300 text-[11px] font-bold shrink-0">
+          ${escHtml(name)}
+        </button>
+      `).join('');
+    }
+
+    function openAddModal() {
+      cancelPendingFilterPreview();
+      editingCardId = null;
+      uncroppedOriginalDataUrl = '';
+      rawUploadDataUrl = '';
+      currentUploadDataUrl = '';
+      const defaultAlb = (selectedAlbumFilter !== 'ALL' && albums.includes(selectedAlbumFilter)) ? selectedAlbumFilter : (albums[0] || '預設相簿');
+      editingSelectedAlbums = new Set([defaultAlb]);
+      renderEditAlbumPills();
+      populateMemberSuggestions();
+      renderQuickVenuePills();
+
+      document.getElementById('modalTitle').textContent = '✨ 新增拍立得';
+      document.getElementById('cardMemberInput').value = '遠藤まりん';
+      document.getElementById('cardDateInput').value = getLocalDateISO();
+      document.getElementById('cardLocationInput').value = '';
+      clearEditLocationPin();
+      toggleEditMapPicker(false);
+
+      document.getElementById('cardNoteInput').value = '';
+      initFilterHistory({ sharpen: 0, deglare: 0, brightness: 100, contrast: 100 });
+      document.getElementById('previewContainer').classList.add('hidden');
+      selectBackColor('#60A5FA');
+      document.getElementById('editCardModal').classList.remove('hidden');
+    }
+
+    function createNeutralFilterConfig() {
+      return { sharpen: 0, deglare: 0, brightness: 100, contrast: 100 };
+    }
+
+    function isNeutralFilterConfig(cfg) {
+      if (!cfg || typeof cfg !== 'object') return true;
+      return (Number(cfg.sharpen) || 0) === 0 &&
+             (Number(cfg.deglare) || 0) === 0 &&
+             (cfg.brightness === undefined || Number(cfg.brightness) === 100) &&
+             (cfg.contrast === undefined || Number(cfg.contrast) === 100);
+    }
+
+    function openEditFromInspect() {
+      const card = cards.find(c => c.id === inspectingCardId);
+      if (!card) return;
+      cancelPendingFilterPreview();
+      const targetId = card.id;
+      closeInspectModal();
+
+      editingCardId = targetId;
+      const hasDistinctBase = Boolean(card.baseImage && card.baseImage !== card.image);
+      rawUploadDataUrl = hasDistinctBase ? card.baseImage : card.image;
+      uncroppedOriginalDataUrl = card.uncroppedImage || rawUploadDataUrl;
+      currentUploadDataUrl = card.image;
+
+      editingSelectedAlbums = new Set(getCardAlbums(card));
+      renderEditAlbumPills();
+      populateMemberSuggestions();
+      renderQuickVenuePills();
+
+      document.getElementById('modalTitle').textContent = '✏️ 編輯拍立得與地點';
+      document.getElementById('cardMemberInput').value = card.member || '';
+      document.getElementById('cardDateInput').value = card.date || '';
+      document.getElementById('cardLocationInput').value = card.locationName || '';
+
+      if (typeof card.lat === 'number' && typeof card.lng === 'number') {
+        setEditLocationPin(card.lat, card.lng, true);
+      } else {
+        clearEditLocationPin();
+        toggleEditMapPicker(false);
+      }
+
+      document.getElementById('cardNoteInput').value = card.note || '';
+      initFilterHistory(hasDistinctBase ? (card.filterConfig || createNeutralFilterConfig()) : createNeutralFilterConfig());
+      document.getElementById('editPreviewImg').src = card.image;
+      document.getElementById('previewContainer').classList.remove('hidden');
+      selectBackColor(card.backColor || '#60A5FA');
+      document.getElementById('editCardModal').classList.remove('hidden');
+    }
+
+    function closeEditModal() {
+      cancelPendingFilterPreview();
+      document.getElementById('editCardModal').classList.add('hidden');
+      uncroppedOriginalDataUrl = '';
+      rawUploadDataUrl = '';
+      currentUploadDataUrl = '';
+      if (typeof _preRemasterTrueOriginal !== 'undefined') _preRemasterTrueOriginal = '';
+      const prevImg = document.getElementById('editPreviewImg');
+      if (prevImg) prevImg.removeAttribute('src');
+      const cropImg = document.getElementById('cropTargetImg');
+      if (cropImg) cropImg.removeAttribute('src');
+    }
+
+    // 🎨 選取背面卡紙顏色（支援 16 款預設應援色 + 自訂調色盤 + 即時顯示顏色名稱與最佳文字對比）
+    function selectBackColor(color, customLabel) {
+      const upperColor = (color || '#60A5FA').toUpperCase();
+      selectedBackColor = upperColor;
+
+      document.querySelectorAll('#backColorPicker button').forEach(btn => {
+        const isMatch = (btn.dataset.color || '').toUpperCase() === upperColor;
+        btn.style.transform = isMatch ? 'scale(1.22)' : 'scale(1)';
+        btn.style.boxShadow = isMatch ? '0 0 0 2.5px #FF5C8A' : 'none';
+      });
+
+      const customInput = document.getElementById('customBackColorInput');
+      if (customInput && /^#[0-9A-F]{6}$/i.test(upperColor)) {
+        customInput.value = upperColor;
+      }
+
+      const badge = document.getElementById('selectedColorNameBadge');
+      if (badge) {
+        const name = customLabel || BACK_COLOR_NAMES[upperColor] || `自訂色 (${upperColor})`;
+        badge.textContent = `🎨 ${name}`;
+        badge.style.backgroundColor = upperColor;
+        badge.style.color = getContrastTextColor(upperColor);
+      }
+    }
+
+    function handlePhotoUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        compressAndSetImage(ev.target.result, true);
+      };
+      reader.readAsDataURL(file);
+      e.target.value = '';
+    }
+
+    
+
+    function rotateUploadImage(deg) {
+      if (!rawUploadDataUrl) return;
+      const srcSnap = rawUploadDataUrl;
+      const seq = ++_filterPreviewSeq;
+      if (filterDebounceTimer) {
+        clearTimeout(filterDebounceTimer);
+        filterDebounceTimer = null;
+      }
+      _filterPreviewPendingPromise = null;
+      const img = new Image();
+      img.onload = () => {
+        if (seq !== _filterPreviewSeq || rawUploadDataUrl !== srcSnap) return;
+        const canvas = document.createElement('canvas');
+        canvas.width = img.height;
+        canvas.height = img.width;
+        const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate((deg * Math.PI) / 180);
+        ctx.drawImage(img, -img.width / 2, -img.height / 2);
+        rawUploadDataUrl = canvas.toDataURL('image/jpeg', 0.96);
+        uncroppedOriginalDataUrl = rawUploadDataUrl;
+        const sizeTag = document.getElementById('detectedSizeTag');
+        if (sizeTag) sizeTag.textContent = `💎 ${classifyChekiDimension(canvas.width, canvas.height)}`;
+        applyImageFilterPreview(true);
+      };
+      img.src = srcSnap;
+    }
+
+    function checkImageIsLandscape(dataUrl) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img.naturalWidth > img.naturalHeight * 1.05);
+        img.onerror = () => resolve(false);
+        img.src = dataUrl;
+      });
+    }
+
+    async function saveCard() {
+      if (_isSavingCard) return false;
+      _isSavingCard = true;
+      window._lastSaveCardSucceeded = false;
+
+      const mainSaveBtn = document.getElementById('mainSaveCardBtn') || document.querySelector('#editCardModal button[onclick="saveCard()"]');
+      const nextSaveBtn = document.getElementById('saveAndNextCardBtn');
+      const prevMainDisabled = mainSaveBtn ? Boolean(mainSaveBtn.disabled) : false;
+      const prevNextDisabled = nextSaveBtn ? Boolean(nextSaveBtn.disabled) : false;
+      if (mainSaveBtn) mainSaveBtn.disabled = true;
+      if (nextSaveBtn) nextSaveBtn.disabled = true;
+
+      try {
+        if (filterDebounceTimer && typeof window.applyImageFilterPreview === 'function') {
+          await window.applyImageFilterPreview(true);
+        } else if (_filterPreviewPendingPromise) {
+          await _filterPreviewPendingPromise;
+        }
+
+        if (!currentUploadDataUrl) {
+          alert('請先拍攝或選擇一張拍立得相片！');
+          return false;
+        }
+        const member = document.getElementById('cardMemberInput').value.trim() || '遠藤まりん';
+        const date = document.getElementById('cardDateInput').value;
+        const locationName = document.getElementById('cardLocationInput').value.trim();
+        const chosenAlbums = [...editingSelectedAlbums];
+        const note = document.getElementById('cardNoteInput').value;
+        const isLandscape = await checkImageIsLandscape(currentUploadDataUrl);
+        const filterConfig = getCurrentFilterConfig();
+        const hasDistinctBase = !isNeutralFilterConfig(filterConfig) && Boolean(rawUploadDataUrl) && rawUploadDataUrl !== currentUploadDataUrl;
+        const effectiveFilterConfig = hasDistinctBase ? filterConfig : createNeutralFilterConfig();
+        const resolvedTags = (typeof editingChekiTags !== 'undefined' && editingChekiTags) ? [...editingChekiTags] : null;
+        const resolvedRemasterMode = typeof _remasterMode !== 'undefined' ? (_remasterMode || 0) : null;
+
+        const priceInputEl = document.getElementById('cardPriceAmountInput');
+        const hasPriceInput = Boolean(priceInputEl);
+        const rawPriceStr = hasPriceInput ? (priceInputEl.value ?? '').trim() : '';
+        const parsedPriceAmount = Number(rawPriceStr);
+        const hasValidPrice = hasPriceInput && rawPriceStr !== '' && !Number.isNaN(parsedPriceAmount) && parsedPriceAmount >= 0;
+        const rawCurrency = document.getElementById('cardPriceCurrencySelect')?.value === 'HKD' ? 'HKD' : 'JPY';
+
+        if (locationName && typeof editingLat !== 'number') {
+          const match = PRESET_VENUES.find(v => v.name.toLowerCase().includes(locationName.toLowerCase()));
+          if (match) {
+            editingLat = match.lat;
+            editingLng = match.lng;
+          }
+        }
+
+        if (editingCardId) {
+          const idx = cards.findIndex(c => c.id === editingCardId);
+          if (idx > -1) {
+            const prevCard = cards[idx];
+            const nextCard = {
+              ...prevCard,
+              member, date, note,
+              locationName,
+              lat: editingLat,
+              lng: editingLng,
+              image: currentUploadDataUrl,
+              filterConfig: effectiveFilterConfig,
+              isLandscape,
+              backColor: selectedBackColor,
+              chekiTags: resolvedTags !== null ? resolvedTags : (Array.isArray(prevCard.chekiTags) ? prevCard.chekiTags : []),
+              isRemastered: resolvedRemasterMode !== null ? resolvedRemasterMode > 0 : Boolean(prevCard.isRemastered),
+              remasterMode: resolvedRemasterMode !== null ? resolvedRemasterMode : (prevCard.remasterMode || 0)
+            };
+            if (hasDistinctBase) {
+              nextCard.baseImage = rawUploadDataUrl;
+            } else {
+              delete nextCard.baseImage;
+            }
+            delete nextCard.uncroppedImage;
+            delete nextCard.preRemasterOriginal;
+            if (hasPriceInput) {
+              if (hasValidPrice) {
+                nextCard.priceAmount = parsedPriceAmount;
+                nextCard.priceCurrency = rawCurrency;
+              } else {
+                delete nextCard.priceAmount;
+                delete nextCard.priceCurrency;
+              }
+            }
+            setCardAlbums(nextCard, chosenAlbums);
+            cards[idx] = nextCard;
+            const savedOk = await saveCardToDB(cards[idx]);
+            if (!savedOk) {
+              cards[idx] = prevCard;
+              return false;
+            }
+          }
+        } else {
+          const defaultScale = (deskBgConfig.defaultCardScale || 100) / 100;
+          const nextId = Math.max(Date.now(), cards.reduce((m, c) => Math.max(m, Number(c.id) || 0), 0) + 1);
+          const nowTs = Date.now();
+          const newCard = {
+            id: nextId,
+            createdAt: nowTs,
+            member, date, note,
+            locationName,
+            lat: editingLat,
+            lng: editingLng,
+            image: currentUploadDataUrl,
+            filterConfig: effectiveFilterConfig,
+            isLandscape,
+            backColor: selectedBackColor,
+            fav: false,
+            deskX: 30 + (cards.length * 35) % 160,
+            deskY: 30 + (cards.length * 45) % 180,
+            deskRot: (cards.length % 2 === 0 ? 1 : -1) * 6,
+            deskScale: defaultScale,
+            deskZ: cards.length + 1,
+            deskFlipped: false,
+            chekiTags: resolvedTags !== null ? resolvedTags : [],
+            isRemastered: resolvedRemasterMode !== null ? resolvedRemasterMode > 0 : false,
+            remasterMode: resolvedRemasterMode !== null ? resolvedRemasterMode : 0
+          };
+          if (hasDistinctBase) {
+            newCard.baseImage = rawUploadDataUrl;
+          }
+          if (hasValidPrice) {
+            newCard.priceAmount = parsedPriceAmount;
+            newCard.priceCurrency = rawCurrency;
+          }
+          setCardAlbums(newCard, chosenAlbums);
+          cards.unshift(newCard);
+          const savedOk = await saveCardToDB(newCard);
+          if (!savedOk) {
+            if (cards[0] === newCard) cards.shift();
+            else cards = cards.filter(c => c !== newCard);
+            return false;
+          }
+        }
+
+        window._lastSaveCardSucceeded = true;
+        closeEditModal();
+        updateHeaderStats();
+        renderSearchQuickTags();
+        renderCurrentTab();
+        return true;
+      } finally {
+        _isSavingCard = false;
+        if (mainSaveBtn) mainSaveBtn.disabled = prevMainDisabled;
+        if (nextSaveBtn) nextSaveBtn.disabled = prevNextDisabled;
+      }
+    }
+
+    // --- BACKUP & RESTORE ---
+    function openBackupModal() {
+      updateHeaderStats();
+      document.getElementById('backupModal').classList.remove('hidden');
+    }
+
+    function closeBackupModal() {
+      document.getElementById('backupModal').classList.add('hidden');
+    }
+
+    function exportAllData() {
+      const data = JSON.stringify({
+        cards,
+        albums,
+        deskBgConfig,
+        customChekiTags: typeof customChekiTags !== 'undefined' ? customChekiTags : [],
+        cheerEvents: typeof cheerEvents !== 'undefined' ? cheerEvents : [],
+        cheerTopics: typeof cheerTopics !== 'undefined' ? cheerTopics : [],
+        exportedAt: new Date().toISOString()
+      });
+      const blob = new Blob([data], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ChekiPocket_Backup_${getLocalDateISO()}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function importAllData(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async (ev) => {
+        try {
+          const parsed = JSON.parse(ev.target.result);
+          const importedCards = Array.isArray(parsed) ? parsed : (parsed.cards || parsed.chekis || []);
+          const importedAlbums = Array.isArray(parsed.albums) ? parsed.albums : [];
+
+          if (parsed.deskBgConfig && typeof parsed.deskBgConfig === 'object') {
+            deskBgConfig = { ...deskBgConfig, ...parsed.deskBgConfig };
+            await saveDeskBgConfigToDB();
+          }
+
+          // 1. 還原自訂標籤清單 (customChekiTags)
+          if (Array.isArray(parsed.customChekiTags) && typeof customChekiTags !== 'undefined') {
+            parsed.customChekiTags.forEach(tagObj => {
+              if (tagObj && tagObj.id && !customChekiTags.some(t => t.id === tagObj.id)) {
+                customChekiTags.push(tagObj);
+              }
+            });
+            if (typeof saveCustomTagsToDB === 'function') saveCustomTagsToDB();
+          }
+
+          // 2. 還原應援倒數行程與特典會話題備忘錄 (cheerEvents & cheerTopics)
+          if (Array.isArray(parsed.cheerEvents) && parsed.cheerEvents.length > 0 && typeof cheerEvents !== 'undefined') {
+            cheerEvents = parsed.cheerEvents;
+          }
+          if (Array.isArray(parsed.cheerTopics) && typeof cheerTopics !== 'undefined') {
+            cheerTopics = parsed.cheerTopics;
+          }
+          if (typeof saveCheerDataToDB === 'function') saveCheerDataToDB();
+          if (typeof updateCountdownDisplays === 'function') updateCountdownDisplays();
+
+          const incomingLegacyBudget = (parsed.oshiBudgetState && typeof parsed.oshiBudgetState === 'object')
+            ? parsed.oshiBudgetState
+            : (parsed.userOshiProfile && parsed.userOshiProfile.oshiLedger ? parsed.userOshiProfile.oshiLedger : null);
+          if (incomingLegacyBudget && typeof window.restoreOshiBudgetFromPayload === 'function') {
+            await window.restoreOshiBudgetFromPayload(incomingLegacyBudget, false);
+          }
+
+          let legacyPcCount = 0;
+          const legacyPcList = Array.isArray(parsed.photocardSeries)
+            ? parsed.photocardSeries
+            : (Array.isArray(parsed.seriesList) ? parsed.seriesList : []);
+          if (legacyPcList.length > 0 && window.PCApp && typeof window.PCApp.saveSeries === 'function') {
+            for (const s of legacyPcList) {
+              if (s && s.id && Array.isArray(s.slots)) {
+                await window.PCApp.saveSeries(s);
+                legacyPcCount++;
+              }
+            }
+          }
+
+          for (const alb of importedAlbums) {
+            if (alb && !albums.includes(alb)) albums.push(alb);
+          }
+
+          let count = 0;
+          for (const raw of importedCards) {
+            const rawAlbs = Array.isArray(raw.albums) && raw.albums.length > 0
+              ? raw.albums
+              : [raw.album || albums[0] || '預設相簿'];
+
+            const imgStr = raw.image || raw.img || raw.dataUrl || '';
+            const rawTags = Array.isArray(raw.chekiTags)
+              ? raw.chekiTags
+              : (Array.isArray(raw.tags) ? raw.tags : []);
+
+            const hasDistinctRawBase = Boolean(raw.baseImage && typeof raw.baseImage === 'string' && raw.baseImage !== imgStr);
+
+            // 精簡保留擴充欄位，避免冗餘重複 baseImage / uncroppedImage / preRemasterOriginal 與二次套用濾鏡
+            const normalized = {
+              ...raw,
+              id: raw.id || (Date.now() + Math.floor(Math.random() * 100000)),
+              createdAt: raw.createdAt || Date.now(),
+              member: raw.member || raw.idol || raw.name || '遠藤まりん',
+              date: raw.date || getLocalDateISO(),
+              locationName: raw.locationName || raw.location || '',
+              lat: typeof raw.lat === 'number' ? raw.lat : null,
+              lng: typeof raw.lng === 'number' ? raw.lng : null,
+              note: raw.note || raw.memo || '',
+              image: imgStr,
+              filterConfig: hasDistinctRawBase ? (raw.filterConfig || createNeutralFilterConfig()) : createNeutralFilterConfig(),
+              isLandscape: Boolean(raw.isLandscape),
+              backColor: raw.backColor || '#60A5FA',
+              fav: Boolean(raw.fav || raw.favorite),
+              deskX: typeof raw.deskX === 'number' ? raw.deskX : 45 + (count * 35) % 150,
+              deskY: typeof raw.deskY === 'number' ? raw.deskY : 45 + (count * 45) % 170,
+              deskRot: typeof raw.deskRot === 'number' ? raw.deskRot : (count % 2 === 0 ? 5 : -5),
+              deskScale: raw.deskScale || 1,
+              deskZ: raw.deskZ || (count + 1),
+              deskFlipped: Boolean(raw.deskFlipped),
+              chekiTags: rawTags
+            };
+            if (hasDistinctRawBase) {
+              normalized.baseImage = raw.baseImage;
+            } else {
+              delete normalized.baseImage;
+            }
+            delete normalized.uncroppedImage;
+            delete normalized.preRemasterOriginal;
+
+            setCardAlbums(normalized, rawAlbs);
+            getCardAlbums(normalized).forEach(a => {
+              if (a && !albums.includes(a)) albums.push(a);
+            });
+
+            if (normalized.image) {
+              await saveCardToDB(normalized);
+              count++;
+            }
+          }
+
+          await saveAlbumsToDB();
+          await loadDataFromDB();
+          if (typeof syncFastCacheToLocalStorage === 'function') syncFastCacheToLocalStorage();
+          if (legacyPcCount > 0 && window.PCApp && typeof window.PCApp.loadSeriesList === 'function') {
+            await window.PCApp.loadSeriesList();
+            if (window.PCApp.state.mode === 'pc' && document.getElementById('pcDexRoot')) window.PCApp.renderDex();
+          }
+          closeBackupModal();
+          e.target.value = '';
+          alert(`✅ 成功匯入還原 ${count} 張拍立得${legacyPcCount > 0 ? ` · ${legacyPcCount} 套小卡圖鑑` : ''}（含所有類型標籤、相簿與設定）！`);
+        } catch (err) {
+          alert('❌ 備份檔案格式不正確，請確認選取的是 .json 備份檔！');
+        }
+      };
+      reader.readAsText(file);
+    }

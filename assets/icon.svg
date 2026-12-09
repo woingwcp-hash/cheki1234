@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#FFF7F9"/>
+  <rect x="24" y="24" width="464" height="464" rx="96" fill="none" stroke="#272228" stroke-width="18"/>
+  <!-- Hard neo-brutalism card shadow -->
+  <rect x="116" y="76" width="296" height="372" rx="28" fill="#272228" transform="rotate(-4 264 262)"/>
+  <!-- Polaroid frame -->
+  <rect x="104" y="64" width="296" height="372" rx="28" fill="#FFFDF9" stroke="#272228" stroke-width="18" transform="rotate(-4 252 250)"/>
+  <!-- Photo window -->
+  <rect x="132" y="96" width="240" height="232" rx="16" fill="#FF5C8A" stroke="#272228" stroke-width="14" transform="rotate(-4 252 250)"/>
+  <!-- Camera lens ring -->
+  <circle cx="252" cy="212" r="56" fill="#FFFDF9" stroke="#272228" stroke-width="14"/>
+  <circle cx="252" cy="212" r="30" fill="#38BDF8" stroke="#272228" stroke-width="10"/>
+  <circle cx="241" cy="200" r="10" fill="#FFFFFF"/>
+  <!-- Sparkle stars -->
+  <path d="M332 132 L338 148 L354 154 L338 160 L332 176 L326 160 L310 154 L326 148 Z" fill="#FDE047" stroke="#272228" stroke-width="4" stroke-linejoin="round"/>
+  <!-- Signature scribble on chin -->
+  <path d="M168 380 Q204 358 232 380 T298 374 T342 378" fill="none" stroke="#FF5C8A" stroke-width="12" stroke-linecap="round"/>
+</svg>

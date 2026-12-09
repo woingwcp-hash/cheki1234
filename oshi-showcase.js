@@ -3,12 +3,19 @@
 // ============================================================================
 window.OshiShowcase = {
   observer: null,
+  _rafId: null,
   heroData: null,
   lang: 'ja',      // 'ja' (日文給偶像看) | 'zh' (中文)
   showShare: false, // 預設隱藏總數佔比，只聚焦主推張數
 
   esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  },
+
+  isStatsVisible() {
+    const mainEl = document.querySelector('main');
+    const statsEl = document.getElementById('tab-stats');
+    return Boolean(mainEl && !mainEl.classList.contains('hidden') && statsEl && !statsEl.classList.contains('hidden'));
   },
 
   injectStylesAndModal() {
@@ -38,8 +45,9 @@ window.OshiShowcase = {
           <h2 id="oshiModalName" class="font-black text-3xl tracking-wide text-white drop-shadow"></h2>
 
           <div class="flex justify-center py-0.5">
-            <div onclick="document.getElementById('oshiCustomPicInput').click()" class="relative w-48 aspect-[3/4] rounded-2xl bg-white p-2 shadow-2xl rotate-[-1deg] cursor-pointer active:scale-95 transition" title="點擊可更換展示用代表相片">
-              <img id="oshiModalImg" src="" class="w-full h-full object-contain rounded-lg bg-zinc-100">
+            <div onclick="document.getElementById('oshiCustomPicInput').click()" class="relative w-48 aspect-[3/4] rounded-2xl bg-white p-2 shadow-2xl rotate-[-1deg] cursor-pointer active:scale-95 transition flex items-center justify-center" title="點擊可更換展示用代表相片">
+              <img id="oshiModalImg" src="" class="hidden w-full h-full object-contain rounded-lg bg-zinc-100">
+              <span id="oshiModalImgFallback" class="hidden text-6xl">👑</span>
               <span class="absolute -bottom-2.5 right-2 px-2 py-0.5 rounded-full bg-zinc-900/90 border border-white/30 text-[9px] font-bold text-zinc-200">🖼️ 點相片可換圖</span>
             </div>
           </div>
@@ -64,23 +72,27 @@ window.OshiShowcase = {
     document.body.appendChild(wrap);
   },
 
-  parseHeroCard(mainEl) {
-    const badgeEl = [...mainEl.querySelectorAll('span, div, p')].find(
-      el => el.children.length === 0 && (el.textContent || '').includes('最愛主推') && !el.closest('[data-oshi-hero="1"]')
-    );
-    const card = badgeEl?.closest('.neo-box');
-    if (!card) return null;
+  parseHeroCard() {
+    const card = document.getElementById('topOshiHighlightCard');
+    if (!card || card.classList.contains('hidden')) return null;
+    if (card.querySelector('[data-oshi-hero-inner="1"]')) return null;
 
-    const raw = card.innerText || card.textContent || '';
+    const raw = card.textContent || '';
+    if (!raw.includes('最愛主推')) return null;
+
     const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     const badgeIdx = lines.findIndex(l => l.includes('最愛主推'));
-    const name = lines.find((l, i) => i > badgeIdx && !l.includes('累積收藏') && !l.includes('最新') && !l.includes('最愛：')) || '最愛主推';
+    const nameEl = card.querySelector('h4');
+    const name = (nameEl?.textContent || '').trim()
+      || lines.find((l, i) => i > badgeIdx && !l.includes('累積收藏') && !l.includes('最新') && !l.includes('最愛：'))
+      || '最愛主推';
 
     const cntMatch = raw.match(/累積收藏[：:\s]*([\d,]+)\s*張/);
     const pctMatch = raw.match(/佔比\s*([\d.]+%)/);
     const favMatch = raw.match(/最愛[：:\s]*([\d,]+)\s*張/);
-    const dateMatch = raw.match(/最新[：:\s]*([\d-/.]+)/);
-    const imgSrc = card.querySelector('img')?.src || '';
+    const dateMatch = raw.match(/最新[：:\s]*([\d\-/.]+)/);
+    const imgSrc = card.querySelector('img')?.getAttribute('src') || '';
+    const preservedOnclick = card.firstElementChild?.getAttribute?.('onclick') || card.getAttribute?.('onclick') || '';
 
     return {
       card,
@@ -89,27 +101,39 @@ window.OshiShowcase = {
       pct: pctMatch ? pctMatch[1] : '',
       fav: favMatch ? Number(favMatch[1].replace(/,/g, '')) : 0,
       latest: dateMatch ? dateMatch[1] : '',
-      imgSrc
+      imgSrc,
+      preservedOnclick
     };
   },
 
   upgradeStatsView() {
-    const mainEl = document.querySelector('main');
-    if (!mainEl || mainEl.classList.contains('hidden')) return;
+    if (!this.isStatsVisible()) return;
 
     this.observer?.disconnect();
     try {
-      // 1. 升級頂部「最愛主推 No.1」大卡
-      const info = this.parseHeroCard(mainEl);
+      const topCardEl = document.getElementById('topOshiHighlightCard');
+      if (topCardEl && !(topCardEl.textContent || '').trim()) {
+        this.heroData = null;
+      }
+
+      // 1. 升級頂部「最愛主推 No.1」大卡（保留原本點擊打開成績單事件與隱藏狀態）
+      const info = this.parseHeroCard();
       if (info && info.card) {
         this.heroData = info;
-        const customPic = localStorage.getItem(`oshi_showcase_pic_${info.name}`) || info.imgSrc;
-        info.card.dataset.oshiHero = '1';
-        info.card.className = 'neo-box rounded-3xl p-4 bg-gradient-to-br from-sky-50 via-white to-amber-50 space-y-3 relative overflow-hidden';
+        let savedCustomPic = '';
+        try { savedCustomPic = localStorage.getItem(`oshi_showcase_pic_${info.name}`) || ''; } catch (_) {}
+        const customPic = savedCustomPic || info.imgSrc;
+        const wasHidden = info.card.classList.contains('hidden');
+        delete info.card.dataset.oshiHero;
+        info.card.className = `${wasHidden ? 'hidden ' : ''}neo-box rounded-3xl p-4 bg-gradient-to-br from-sky-50 via-white to-amber-50 space-y-3 relative overflow-hidden`;
         info.card.innerHTML = `
-          <div class="flex items-center gap-3.5">
+          <div data-oshi-hero-inner="1" class="flex items-center gap-3.5 cursor-pointer active:opacity-85 transition" title="點擊檢視主推專屬應援成績單">
             <div class="relative w-28 sm:w-32 aspect-[3/4] rounded-2xl border-2 border-cheki-dark bg-white p-1.5 shadow-md shrink-0">
-              <img src="${this.esc(customPic)}" class="w-full h-full object-contain rounded-xl bg-zinc-50">
+              <div data-oshi-hero-media="1" class="w-full h-full flex items-center justify-center overflow-hidden rounded-xl bg-zinc-50">
+                ${customPic
+                  ? `<img data-oshi-hero-img="1" src="${this.esc(customPic)}" class="w-full h-full object-contain rounded-xl bg-zinc-50">`
+                  : `<span class="text-4xl">👑</span>`}
+              </div>
               <span class="absolute -top-2 -left-2 px-2 py-0.5 rounded-full bg-amber-300 border-2 border-cheki-dark text-[10px] font-black text-zinc-950 shadow">👑 No.1</span>
             </div>
             <div class="flex-1 min-w-0 space-y-1.5">
@@ -129,60 +153,65 @@ window.OshiShowcase = {
               </div>
             </div>
           </div>
-          <button type="button" onclick="event.stopPropagation(); OshiShowcase.openModal()" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-sky-500 via-indigo-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
+          <button type="button" id="oshiShowModalBtn" onclick="event.stopPropagation(); OshiShowcase.openModal()" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-sky-500 via-indigo-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
             <span>💖</span><span>給偶像看 · 全屏大字展示（${info.count} 枚）</span>
           </button>
         `;
+
+        const heroInner = info.card.firstElementChild;
+        if (heroInner) {
+          if (info.preservedOnclick) {
+            heroInner.setAttribute('onclick', info.preservedOnclick);
+          } else {
+            const memberName = info.name;
+            heroInner.onclick = () => {
+              if (typeof window.openIdolReportCardModal === 'function') window.openIdolReportCardModal(memberName);
+              else if (typeof window.filterByMemberInBinder === 'function') window.filterByMemberInBinder(memberName);
+            };
+          }
+        }
       }
 
-      // 2. 升級「偶像應援排行榜」圖鑑格：第 1 名全寬大卡 + 第 2、3 名並列雙欄
-      const rankBadge = [...mainEl.querySelectorAll('span, div')].find(el => {
-        if (el.children.length > 1 || el.closest('[data-oshi-hero="1"]') || el.closest('[data-oshi-podium="1"]')) return false;
-        const t = (el.textContent || '').trim();
-        return /\bNo\.1\b/.test(t) && !t.includes('最愛主推');
-      });
-
-      if (rankBadge) {
-        let no1Card = rankBadge;
-        while (no1Card.parentElement && !getComputedStyle(no1Card.parentElement).display.includes('grid')) {
-          no1Card = no1Card.parentElement;
-        }
-        const gridEl = no1Card.parentElement;
-        if (gridEl && getComputedStyle(gridEl).display.includes('grid')) {
+      // 2. 升級「偶像應援排行榜」圖鑑格：第 1 名全寬殿堂大卡 + 第 2、3 名並列雙欄（不再重複追加張數徽章）
+      const leaderboardEl = document.getElementById('idolStatsLeaderboard');
+      const leaderboardCard = leaderboardEl?.closest('.neo-box');
+      if (leaderboardEl && (!leaderboardCard || !leaderboardCard.classList.contains('hidden'))) {
+        const gridEl = [...leaderboardEl.children].find(
+          el => el.classList?.contains('grid') && el.children.length > 0 && (el.firstElementChild?.textContent || '').includes('No.1')
+        );
+        if (gridEl && gridEl.firstElementChild?.dataset?.oshiPodium !== '1') {
           gridEl.style.gridTemplateColumns = 'repeat(6, minmax(0, 1fr))';
           const cards = [...gridEl.children];
 
           cards.forEach((cEl, idx) => {
-            cEl.style.gridColumn = idx === 0 ? 'span 6 / span 6' : (idx <= 2 ? 'span 3 / span 3' : 'span 2 / span 2');
-            if (idx > 0 && !cEl.dataset.oshiSubBadge) {
-              const m = (cEl.innerText || '').match(/([\d,]+)\s*(?:張|枚)/);
-              if (m) {
-                cEl.dataset.oshiSubBadge = '1';
-                cEl.style.position = 'relative';
-                const tag = document.createElement('span');
-                tag.className = 'px-2 py-0.5 rounded-full bg-zinc-900 text-amber-300 font-black text-[11px] inline-block mt-1';
-                tag.textContent = `${m[1]} 張`;
-                cEl.appendChild(tag);
-              }
-            }
+            cEl.style.gridColumn = idx === 0
+              ? 'span 6 / span 6'
+              : (cards.length === 2 ? 'span 6 / span 6' : (idx <= 2 ? 'span 3 / span 3' : 'span 2 / span 2'));
           });
 
-          // 重塑第 1 名為橫跨全行冠軍大卡（保留原本點擊打開成績單事件）
-          const cText = no1Card.innerText || '';
-          const cLines = cText.split(/\r?\n/).map(s => s.trim()).filter(l => l && !/No\.1/i.test(l));
-          const cCountMatch = cText.match(/([\d,]+)\s*(?:張|枚)/);
+          const no1Card = cards[0];
           const hData = this.heroData;
-          const pName = (hData && cText.includes(hData.name)) ? hData.name : (cLines.find(l => !/^[\d,%.\s]+$/.test(l)) || hData?.name || 'No.1');
-          const pCount = cCountMatch ? Number(cCountMatch[1].replace(/,/g, '')) : (pName === hData?.name ? hData.count : (Number(cLines.find(l => /^\d+$/.test(l))) || 0));
-          const pPct = (pName === hData?.name && hData?.pct) ? hData.pct : ((cText.match(/(\d+(?:\.\d+)?%)/) || [])[1] || '');
-          const pImg = no1Card.querySelector('img')?.src || hData?.imgSrc || '';
+          const cText = no1Card.textContent || '';
+          const pTags = [...no1Card.querySelectorAll('p')].map(p => (p.textContent || '').trim()).filter(Boolean);
+          const cCountMatch = cText.match(/([\d,]+)\s*(?:張|枚)/);
+          const pctMatch = cText.match(/(\d+(?:\.\d+)?%)/);
+          const pName = (hData && hData.name && cText.includes(hData.name))
+            ? hData.name
+            : (pTags.find(t => !/(?:張|枚)/.test(t)) || hData?.name || 'No.1');
+          const pCount = cCountMatch
+            ? Number(cCountMatch[1].replace(/,/g, ''))
+            : (pName === hData?.name ? hData.count : 0);
+          const pPct = pctMatch ? pctMatch[1] : ((pName === hData?.name && hData?.pct) ? hData.pct : '');
+          const pImg = no1Card.querySelector('img')?.getAttribute('src') || hData?.imgSrc || '';
 
           no1Card.dataset.oshiPodium = '1';
           no1Card.className = 'rounded-3xl border-2 border-amber-400 bg-gradient-to-r from-amber-50 via-yellow-50/70 to-sky-50 p-3.5 shadow-md cursor-pointer active:scale-[0.99] transition';
           no1Card.innerHTML = `
             <div class="flex items-center gap-3.5">
-              <div class="w-28 sm:w-32 aspect-[3/4] rounded-2xl bg-white border-2 border-amber-400 p-1.5 shadow shrink-0">
-                <img src="${this.esc(pImg)}" class="w-full h-full object-contain rounded-xl">
+              <div class="w-28 sm:w-32 aspect-[3/4] rounded-2xl bg-white border-2 border-amber-400 p-1.5 shadow shrink-0 flex items-center justify-center overflow-hidden">
+                ${pImg
+                  ? `<img src="${this.esc(pImg)}" class="w-full h-full object-contain rounded-xl">`
+                  : `<span class="text-3xl">👑</span>`}
               </div>
               <div class="flex-1 min-w-0 text-left space-y-1.5">
                 <div class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-zinc-900 text-amber-300 text-xs font-black">🥇 殿堂 No.1</div>
@@ -198,7 +227,7 @@ window.OshiShowcase = {
         }
       }
     } finally {
-      this.observeMain();
+      this.observeStats();
     }
   },
 
@@ -227,14 +256,34 @@ window.OshiShowcase = {
     const d = this.heroData;
     if (!d) return;
     const isJa = this.lang === 'ja';
-    const customPic = localStorage.getItem(`oshi_showcase_pic_${d.name}`) || d.imgSrc;
+    let savedCustomPic = '';
+    try { savedCustomPic = localStorage.getItem(`oshi_showcase_pic_${d.name}`) || ''; } catch (_) {}
+    const customPic = savedCustomPic || d.imgSrc;
 
-    document.getElementById('oshiModalName').textContent = d.name;
-    document.getElementById('oshiModalImg').src = customPic;
-    document.getElementById('oshiModalBadge').textContent = isJa ? 'No.1 最推し · ONLY ONE' : '最愛主推 No.1';
-    document.getElementById('oshiModalCountLabel').textContent = isJa ? 'これまでに集めたチェキ合計' : '累積收藏拍立得總數';
-    document.getElementById('oshiModalUnit').textContent = isJa ? '枚！' : '張！';
-    document.getElementById('oshiModalBigNum').textContent = String(d.count);
+    const nameEl = document.getElementById('oshiModalName');
+    const imgEl = document.getElementById('oshiModalImg');
+    const fallbackEl = document.getElementById('oshiModalImgFallback');
+    const badgeEl = document.getElementById('oshiModalBadge');
+    const labelEl = document.getElementById('oshiModalCountLabel');
+    const unitEl = document.getElementById('oshiModalUnit');
+    const numEl = document.getElementById('oshiModalBigNum');
+
+    if (nameEl) nameEl.textContent = d.name;
+    if (imgEl) {
+      if (customPic) {
+        imgEl.src = customPic;
+        imgEl.classList.remove('hidden');
+        fallbackEl?.classList.add('hidden');
+      } else {
+        imgEl.removeAttribute('src');
+        imgEl.classList.add('hidden');
+        fallbackEl?.classList.remove('hidden');
+      }
+    }
+    if (badgeEl) badgeEl.textContent = isJa ? 'No.1 最推し · ONLY ONE' : '最愛主推 No.1';
+    if (labelEl) labelEl.textContent = isJa ? 'これまでに集めたチェキ合計' : '累積收藏拍立得總數';
+    if (unitEl) unitEl.textContent = isJa ? '枚！' : '張！';
+    if (numEl) numEl.textContent = String(d.count);
 
     const sub = document.getElementById('oshiModalSubMeta');
     const shareBtn = document.getElementById('oshiShareToggleBtn');
@@ -271,12 +320,16 @@ window.OshiShowcase = {
         const s = Math.min(1, 900 / Math.max(im.width, im.height));
         c.width = Math.round(im.width * s); c.height = Math.round(im.height * s);
         c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        const dataUrl = c.toDataURL('image/jpeg', 0.88);
         try {
-          localStorage.setItem(`oshi_showcase_pic_${this.heroData.name}`, c.toDataURL('image/jpeg', 0.88));
+          localStorage.setItem(`oshi_showcase_pic_${this.heroData.name}`, dataUrl);
         } catch (_) {}
+        this.heroData.imgSrc = dataUrl;
         this.renderModalText();
-        document.querySelectorAll('[data-oshi-hero="1"]').forEach(el => delete el.dataset.oshiHero);
-        this.upgradeStatsView();
+        const mediaWrap = document.querySelector('#topOshiHighlightCard [data-oshi-hero-media="1"]');
+        if (mediaWrap) {
+          mediaWrap.innerHTML = `<img data-oshi-hero-img="1" src="${this.esc(dataUrl)}" class="w-full h-full object-contain rounded-xl bg-zinc-50">`;
+        }
       };
       im.src = ev.target.result;
     };
@@ -287,23 +340,34 @@ window.OshiShowcase = {
     document.getElementById('oshiIdolShowModal')?.classList.add('hidden');
   },
 
-  observeMain() {
-    const mainEl = document.querySelector('main');
-    if (!mainEl) return;
+  observeStats() {
+    if (typeof MutationObserver === 'undefined') return;
     if (!this.observer) {
-      let raf = null;
       this.observer = new MutationObserver(() => {
-        if (raf) return;
-        raf = requestAnimationFrame(() => { raf = null; this.upgradeStatsView(); });
+        if (!this.isStatsVisible() || this._rafId) return;
+        this._rafId = requestAnimationFrame(() => {
+          this._rafId = null;
+          this.upgradeStatsView();
+        });
       });
     }
-    this.observer.observe(mainEl, { childList: true, subtree: true });
+    this.observer.disconnect();
+    const tabStats = document.getElementById('tab-stats');
+    const heroCard = document.getElementById('topOshiHighlightCard');
+    const leaderboardEl = document.getElementById('idolStatsLeaderboard');
+    if (tabStats) this.observer.observe(tabStats, { attributes: true, attributeFilter: ['class'] });
+    if (heroCard) this.observer.observe(heroCard, { childList: true, attributes: true, attributeFilter: ['class'] });
+    if (leaderboardEl) this.observer.observe(leaderboardEl, { childList: true });
+  },
+
+  observeMain() {
+    return this.observeStats();
   },
 
   start() {
     this.injectStylesAndModal();
     this.upgradeStatsView();
-    this.observeMain();
+    this.observeStats();
   }
 };
 

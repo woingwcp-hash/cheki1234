@@ -17,7 +17,9 @@ window.PCApp = {
     activeSeriesId: localStorage.getItem('pc_active_series_id') || '',
     filter: 'ALL', // 'ALL' | 'OWNED' | 'MISSING' | 'TRADE'
     justUnlockedIdx: -1,
-    autoFlipSlotOnce: -1
+    autoFlipSlotOnce: -1,
+    openSlotIdx: -1,
+    lastChekiTab: 'desk'
   },
 
   // --------------------------------------------------------------------------
@@ -28,7 +30,19 @@ window.PCApp = {
   },
 
   safeFileName(str) {
-    return String(str || 'Photocard').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 48);
+    const cleaned = String(str || '')
+      .replace(/[\\/:*?"<>|\s]+/g, '_')
+      .replace(/\.+/g, '.')
+      .replace(/^[._]+|[._]+$/g, '')
+      .slice(0, 48);
+    return cleaned || 'Photocard';
+  },
+
+  localDateStr(d = new Date()) {
+    if (typeof window.getLocalDateISO === 'function') return window.getLocalDateISO(d);
+    const dt = d instanceof Date ? d : new Date(d);
+    if (Number.isNaN(dt.getTime())) return '';
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
   },
 
   getSeriesRatioKey(s) {
@@ -79,85 +93,227 @@ window.PCApp = {
     setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 20000);
   },
 
-  async dataUrlToPngBlob(dataUrl) {
+  async dataUrlToPngBlob(dataUrl, radiusPct = 0) {
     const im = await this.loadImgAsync(dataUrl);
     if (!im) return null;
     const c = document.createElement('canvas');
     c.width = im.width;
     c.height = im.height;
-    c.getContext('2d').drawImage(im, 0, 0);
+    const ctx = c.getContext('2d');
+    const rPx = im.width * ((typeof radiusPct === 'number' ? radiusPct : 0) / 100);
+    if (rPx > 0.5) {
+      this.pcRoundRectPath(ctx, 0, 0, c.width, c.height, rPx);
+      ctx.clip();
+    }
+    ctx.drawImage(im, 0, 0);
     return new Promise(res => c.toBlob(res, 'image/png'));
   },
 
   // --------------------------------------------------------------------------
-  // IndexedDB 讀寫層（與 v1 100% 兼容）
+  // IndexedDB 讀寫層（與 v1 100% 兼容，具備完整 onerror / onabort / onblocked / 空間防錯）
   // --------------------------------------------------------------------------
+  _initDbPromise: null,
+  _lastDbError: null,
+
+  reportDbError(err, actionLabel = '小卡資料庫操作') {
+    this._lastDbError = err;
+    if (typeof window.reportIndexedDBError === 'function') {
+      window.reportIndexedDBError(err, actionLabel);
+    } else {
+      console.error('[ChekiPocket PhotocardDB]', actionLabel, err);
+      const msg = err?.name === 'QuotaExceededError'
+        ? `⚠️ 裝置儲存空間不足，「${actionLabel}」未能寫入本機資料庫！`
+        : `⚠️ 小卡資料庫「${actionLabel}」失敗（${err?.name || 'DBError'}）`;
+      if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4500);
+    }
+  },
+
   initDB() {
-    return new Promise((resolve) => {
-      const req = indexedDB.open('ChekiPocket_PhotocardDB', 1);
-      req.onupgradeneeded = (e) => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains('series')) db.createObjectStore('series', { keyPath: 'id' });
-      };
-      req.onsuccess = (e) => { this.db = e.target.result; resolve(); };
-      req.onerror = () => resolve();
+    if (this.db) return Promise.resolve(this.db);
+    if (this._initDbPromise) return this._initDbPromise;
+    this._initDbPromise = new Promise((resolve) => {
+      if (typeof indexedDB === 'undefined') {
+        this._initDbPromise = null;
+        this.reportDbError(new Error('瀏覽器不支援 IndexedDB'), '開啟小卡資料庫');
+        return resolve(null);
+      }
+      try {
+        const req = indexedDB.open('ChekiPocket_PhotocardDB', 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains('series')) db.createObjectStore('series', { keyPath: 'id' });
+        };
+        req.onblocked = () => {
+          this.reportDbError(
+            Object.assign(new Error('PhotocardDB blocked by another tab'), { name: 'BlockedError' }),
+            '開啟小卡資料庫'
+          );
+        };
+        req.onsuccess = (e) => {
+          this.db = e.target.result;
+          this.db.onversionchange = () => {
+            try { this.db.close(); } catch (_) {}
+            this.db = null;
+          };
+          this.db.onclose = () => { this.db = null; };
+          this._initDbPromise = null;
+          resolve(this.db);
+        };
+        req.onerror = () => {
+          this._initDbPromise = null;
+          this.reportDbError(req.error || new Error('無法開啟小卡資料庫'), '開啟小卡資料庫');
+          resolve(null);
+        };
+      } catch (err) {
+        this._initDbPromise = null;
+        this.reportDbError(err, '開啟小卡資料庫');
+        resolve(null);
+      }
     });
+    return this._initDbPromise;
   },
 
-  async loadSeriesList() {
+  async loadSeriesList(_retried = false) {
     if (!this.db) await this.initDB();
-    if (!this.db) return;
-    return new Promise((resolve) => {
-      const tx = this.db.transaction('series', 'readonly');
-      const req = tx.objectStore('series').getAll();
-      req.onsuccess = () => {
-        this.state.seriesList = (req.result || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        if (!this.state.seriesList.some(s => s.id === this.state.activeSeriesId)) {
-          this.state.activeSeriesId = this.state.seriesList[0]?.id || '';
+    if (!this.db) return false;
+    const res = await new Promise((resolve) => {
+      let settled = false;
+      const fail = (err, canRetry = false) => {
+        if (settled) return;
+        settled = true;
+        if (canRetry) return resolve('RETRY');
+        this.reportDbError(err || new Error('讀取小卡圖鑑失敗'), '讀取小卡圖鑑');
+        resolve(false);
+      };
+      try {
+        const tx = this.db.transaction('series', 'readonly');
+        const req = tx.objectStore('series').getAll();
+        req.onsuccess = () => {
+          if (settled) return;
+          settled = true;
+          this.state.seriesList = (req.result || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          if (!this.state.seriesList.some(s => s.id === this.state.activeSeriesId)) {
+            this.state.activeSeriesId = this.state.seriesList[0]?.id || '';
+          }
+          resolve(true);
+        };
+        req.onerror = () => fail(req.error);
+        tx.onerror = () => fail(tx.error);
+        tx.onabort = () => fail(tx.error || new Error('讀取小卡圖鑑已中止'));
+      } catch (err) {
+        if (err?.name === 'InvalidStateError' && !_retried) {
+          this.db = null;
+          return fail(err, true);
         }
-        resolve();
-      };
-      req.onerror = () => resolve();
+        fail(err);
+      }
     });
+    if (res === 'RETRY') return this.loadSeriesList(true);
+    return res;
   },
 
-  async saveSeries(seriesObj) {
+  async saveSeries(seriesObj, opts = {}, _retried = false) {
     if (!this.db) await this.initDB();
-    const idx = this.state.seriesList.findIndex(s => s.id === seriesObj.id);
-    if (idx >= 0) this.state.seriesList[idx] = seriesObj;
-    else this.state.seriesList.unshift(seriesObj);
-    if (!this.db) return;
-    return new Promise((resolve) => {
-      const tx = this.db.transaction('series', 'readwrite');
-      tx.objectStore('series').put(seriesObj);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+    if (!this.db) {
+      const err = this._lastDbError || new Error('小卡本機資料庫未就緒');
+      this.reportDbError(err, '儲存小卡圖鑑');
+      if (opts && opts.strict) throw err;
+      return false;
+    }
+    const res = await new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err, canRetry = false) => {
+        if (settled) return;
+        settled = true;
+        if (canRetry) return resolve('RETRY');
+        const finalErr = err || new Error('儲存小卡圖鑑失敗');
+        this.reportDbError(finalErr, '儲存小卡圖鑑');
+        if (opts && opts.strict) reject(finalErr);
+        else resolve(false);
+      };
+      try {
+        const tx = this.db.transaction('series', 'readwrite');
+        const req = tx.objectStore('series').put(seriesObj);
+        tx.oncomplete = () => {
+          if (settled) return;
+          settled = true;
+          const idx = this.state.seriesList.findIndex(s => s.id === seriesObj.id);
+          if (idx >= 0) this.state.seriesList[idx] = seriesObj;
+          else this.state.seriesList.unshift(seriesObj);
+          this._lastDbError = null;
+          resolve(true);
+        };
+        req.onerror = () => fail(req.error);
+        tx.onerror = () => fail(tx.error);
+        tx.onabort = () => fail(tx.error || new Error('小卡資料庫交易已中止（可能儲存空間不足）'));
+      } catch (err) {
+        if (err?.name === 'InvalidStateError' && !_retried) {
+          this.db = null;
+          return fail(err, true);
+        }
+        fail(err);
+      }
     });
+    if (res === 'RETRY') return this.saveSeries(seriesObj, opts, true);
+    return res;
   },
 
-  async deleteSeriesById(seriesId) {
-    const targetId = String(seriesId);
-    this.state.seriesList = this.state.seriesList.filter(x => String(x.id) !== targetId);
-    if (!this.state.seriesList.some(x => x.id === this.state.activeSeriesId)) {
-      this.state.activeSeriesId = this.state.seriesList[0]?.id || '';
-      localStorage.setItem('pc_active_series_id', this.state.activeSeriesId);
+  async deleteSeriesById(seriesId, opts = {}, _retried = false) {
+    if (!this.db) await this.initDB();
+    if (!this.db) {
+      const err = this._lastDbError || new Error('小卡本機資料庫未就緒');
+      this.reportDbError(err, '刪除小卡系列');
+      if (opts && opts.strict) throw err;
+      return false;
     }
-    if (this.db) {
-      await new Promise(res => {
+    const res = await new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err, canRetry = false) => {
+        if (settled) return;
+        settled = true;
+        if (canRetry) return resolve('RETRY');
+        const finalErr = err || new Error('刪除小卡系列失敗');
+        this.reportDbError(finalErr, '刪除小卡系列');
+        if (opts && opts.strict) reject(finalErr);
+        else resolve(false);
+      };
+      try {
         const tx = this.db.transaction('series', 'readwrite');
-        tx.objectStore('series').delete(seriesId);
-        tx.oncomplete = res;
-        tx.onerror = res;
-        tx.onabort = res;
-      });
-    }
+        const req = tx.objectStore('series').delete(seriesId);
+        tx.oncomplete = () => {
+          if (settled) return;
+          settled = true;
+          const targetId = String(seriesId);
+          this.state.seriesList = this.state.seriesList.filter(x => String(x.id) !== targetId);
+          if (!this.state.seriesList.some(x => x.id === this.state.activeSeriesId)) {
+            this.state.activeSeriesId = this.state.seriesList[0]?.id || '';
+            try { localStorage.setItem('pc_active_series_id', this.state.activeSeriesId); } catch (_) {}
+          }
+          resolve(true);
+        };
+        req.onerror = () => fail(req.error);
+        tx.onerror = () => fail(tx.error);
+        tx.onabort = () => fail(tx.error || new Error('刪除小卡系列交易已中止'));
+      } catch (err) {
+        if (err?.name === 'InvalidStateError' && !_retried) {
+          this.db = null;
+          return fail(err, true);
+        }
+        fail(err);
+      }
+    });
+    if (res === 'RETRY') return this.deleteSeriesById(seriesId, opts, true);
+    return res;
   },
 
   async deleteActiveSeries() {
     const s = this.getActiveSeries();
     if (!s || !confirm(`確定要刪除「${s.title}」整套小卡圖鑑嗎？`)) return;
-    await this.deleteSeriesById(s.id);
-    this.renderDex();
+    const ok = await this.deleteSeriesById(s.id);
+    if (ok) {
+      this.closeSlotModal?.();
+      this.renderDex();
+    }
   },
 
   getActiveSeries() {
@@ -173,10 +329,10 @@ window.PCApp = {
     const st = document.createElement('style');
     st.id = 'pcDexCleanStyle';
     st.textContent = `
-      html, body { max-width: 100vw; overflow-x: hidden; }
+      body { overflow-x: clip; }
       #pcDexRoot {
         width: 100%; max-width: min(100vw, 28rem);
-        box-sizing: border-box; overflow-x: hidden;
+        box-sizing: border-box; overflow-x: clip;
         padding-left: 10px; padding-right: 10px;
       }
       #pcDexRoot > *, #pcDexRoot .neo-box { width: 100%; max-width: 100%; box-sizing: border-box; }
@@ -213,6 +369,63 @@ window.PCApp = {
         background: linear-gradient(125deg, transparent 18%, rgba(253,224,71,0.52) 45%, rgba(255,255,255,0.65) 52%, rgba(245,158,11,0.48) 62%, transparent 82%);
         background-size: 230% 230%; background-position: var(--px, 50%) var(--py, 50%);
         mix-blend-mode: color-dodge; opacity: 0.65;
+      }
+
+      body[data-dark="true"] #pcDexRoot .neo-box,
+      body[data-dark="true"] #pcDexRoot .pc-dex-header-card,
+      body[data-dark="true"] #pcDexRoot .pc-group-card,
+      body[data-dark="true"] #pcDexRoot .pc-empty-card {
+        background-image: none !important;
+        background-color: #1E293B !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+        box-shadow: 3px 3px 0px #020617 !important;
+      }
+      body[data-dark="true"] #pcDexRoot .pc-group-card.pc-group-complete {
+        background-image: linear-gradient(90deg, rgba(245, 158, 11, 0.16), #1E293B, rgba(236, 72, 153, 0.14)) !important;
+        border-color: #F59E0B !important;
+      }
+      body[data-dark="true"] #pcDexRoot .pc-series-select {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] #pcDexRoot .pc-empty-card h2,
+      body[data-dark="true"] #pcDexRoot .pc-progress-meta,
+      body[data-dark="true"] #pcDexRoot .pc-member-title-btn {
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] #pcDexRoot .pc-empty-card p,
+      body[data-dark="true"] #pcDexRoot .pc-group-card .text-zinc-400,
+      body[data-dark="true"] #pcDexRoot .pc-group-card .text-zinc-500 {
+        color: #94A3B8 !important;
+      }
+      body[data-dark="true"] #pcDexRoot .pc-progress-meta .text-amber-600 {
+        color: #FBBF24 !important;
+      }
+      body[data-dark="true"] #pcDexRoot .pc-progress-track {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+      }
+      body[data-dark="true"] #pcDexRoot .pc-filter-pill:not(.pc-filter-pill-active),
+      body[data-dark="true"] #pcDexRoot .pc-dark-surface-btn {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #E2E8F0 !important;
+      }
+      body[data-dark="true"] #pcDexRoot button.bg-sky-200,
+      body[data-dark="true"] #pcDexRoot button.bg-amber-200,
+      body[data-dark="true"] #pcDexRoot button.bg-emerald-200,
+      body[data-dark="true"] #pcDexRoot button.bg-indigo-200,
+      body[data-dark="true"] #pcDexRoot button.bg-pink-200,
+      body[data-dark="true"] #pcDexRoot button.bg-amber-100,
+      body[data-dark="true"] #pcDexRoot span.bg-amber-300 {
+        border-color: #475569 !important;
+        color: #18181B !important;
+      }
+      body[data-dark="true"] #pcDexRoot button.bg-rose-100 {
+        border-color: #475569 !important;
+        color: #BE123C !important;
       }
 
       @media (max-width: 480px) {
@@ -330,24 +543,45 @@ window.PCApp = {
   mountHeaderSwitchBtn() {
     const searchBtn = document.getElementById('topSearchBtn') || document.querySelector('header button');
     const rightBox = searchBtn?.parentElement;
-    if (!rightBox || document.getElementById('topPcModeSwitchBtn')) return;
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.id = 'topPcModeSwitchBtn';
-    btn.onclick = () => this.toggleMode();
-    btn.className = 'px-2.5 h-9 rounded-2xl bg-gradient-to-r from-indigo-500 to-pink-500 text-white neo-btn font-black text-[11px] flex items-center gap-1 shrink-0 active:scale-95 transition';
-    btn.innerHTML = '🃏 小卡';
-    rightBox.insertBefore(btn, rightBox.firstElementChild);
-
-    const origSwitch = window.switchTab;
-    if (typeof origSwitch === 'function' && !origSwitch._wrappedPcSwitch) {
-      window.switchTab = (...args) => {
-        if (this.state.mode === 'pc') this.toggleMode('cheki');
-        return origSwitch.apply(window, args);
-      };
-      window.switchTab._wrappedPcSwitch = true;
+    if (rightBox && !document.getElementById('topPcModeSwitchBtn')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'topPcModeSwitchBtn';
+      btn.onclick = () => this.toggleMode();
+      btn.className = 'px-2.5 h-9 rounded-2xl bg-gradient-to-r from-indigo-500 to-pink-500 text-white neo-btn font-black text-[11px] flex items-center gap-1 shrink-0 active:scale-95 transition';
+      btn.innerHTML = '🃏 小卡';
+      rightBox.insertBefore(btn, rightBox.firstElementChild);
     }
+
+    const wrapExitPc = (fnName, flag) => {
+      const origFn = window[fnName];
+      if (typeof origFn === 'function' && !origFn[flag]) {
+        const wrapped = (...args) => {
+          if (this.state.mode === 'pc') this.toggleMode('cheki');
+          return origFn.apply(window, args);
+        };
+        wrapped[flag] = true;
+        window[fnName] = wrapped;
+      }
+    };
+    wrapExitPc('switchTab', '_wrappedPcSwitch');
+    wrapExitPc('openAddModal', '_wrappedPcAdd');
+    wrapExitPc('toggleSearchBar', '_wrappedPcSearch');
+    wrapExitPc('expandSearchPanel', '_wrappedPcExpandSearch');
+    wrapExitPc('openInspectModal', '_wrappedPcInspect');
+  },
+
+  detectActiveChekiTab() {
+    const tabs = ['albums', 'binder', 'calendar', 'stats', 'desk'];
+    for (const t of tabs) {
+      const sec = document.getElementById(`tab-${t}`);
+      if (sec && !sec.classList.contains('hidden')) return t;
+    }
+    for (const t of tabs) {
+      const nav = document.getElementById(`nav-${t}`);
+      if (nav && nav.classList.contains('text-cheki-accent')) return t;
+    }
+    return this.state.lastChekiTab || 'desk';
   },
 
   toggleMode(forceMode) {
@@ -358,11 +592,68 @@ window.PCApp = {
     const topBtn = document.getElementById('topPcModeSwitchBtn');
     const floatNav = document.getElementById('floatingBinderNavWrap');
     const batchDock = document.getElementById('binderBatchFloatingDock');
+    const searchBar = document.getElementById('searchBar');
+    const compactBar = document.getElementById('activeSearchCompactBar');
+    const scrubberList = document.getElementById('monthScrubberList');
+    const topSearchBtn = document.getElementById('topSearchBtn');
+    const tabs = ['albums', 'binder', 'calendar', 'stats', 'desk'];
 
-    if (mainEl) mainEl.classList.toggle('hidden', isPc);
-    if (pcRoot) pcRoot.classList.toggle('hidden', !isPc);
-    if (floatNav) floatNav.style.display = isPc ? 'none' : '';
-    if (batchDock && isPc) batchDock.classList.add('hidden');
+    if (isPc) {
+      this.state.lastChekiTab = this.detectActiveChekiTab();
+      if (typeof window.toggleBinderMultiSelectMode === 'function') {
+        window.toggleBinderMultiSelectMode(false);
+      }
+      if (mainEl) mainEl.classList.add('hidden');
+      if (searchBar) searchBar.classList.add('hidden');
+      if (compactBar) compactBar.classList.add('hidden');
+      if (scrubberList) scrubberList.classList.add('hidden');
+      if (floatNav) floatNav.style.display = 'none';
+      if (batchDock) batchDock.classList.add('hidden');
+      if (topSearchBtn) {
+        topSearchBtn.classList.remove('bg-pink-200');
+        topSearchBtn.classList.add('bg-white');
+      }
+      if (pcRoot) pcRoot.classList.remove('hidden');
+      tabs.forEach(t => {
+        const navBtn = document.getElementById(`nav-${t}`);
+        if (!navBtn) return;
+        navBtn.classList.remove('text-cheki-accent', 'font-black');
+        navBtn.classList.add('text-zinc-400');
+      });
+    } else {
+      if (typeof this.closeCardScanner === 'function') this.closeCardScanner();
+      if (typeof this.closeSlotModal === 'function') this.closeSlotModal();
+      ['pcCreateModal', 'pcEditSeriesModal', 'pcSlotModal', 'pcSlicerModal', 'pcScanModal', 'pcAiRemasterModal', 'pcDownloadCenterModal', 'pcTradeModal', 'pcBackupModal'].forEach(id => {
+        document.getElementById(id)?.classList.add('hidden');
+      });
+      if (pcRoot) pcRoot.classList.add('hidden');
+      if (mainEl) mainEl.classList.remove('hidden');
+      if (floatNav) floatNav.style.display = '';
+      if (typeof window.renderBinderBatchFloatingDock === 'function') {
+        window.renderBinderBatchFloatingDock();
+      }
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+      const isSearchPanelOpen = Boolean(searchBar && !searchBar.classList.contains('hidden'));
+      if (q && !isSearchPanelOpen) {
+        if (compactBar) compactBar.classList.remove('hidden');
+        if (topSearchBtn) {
+          topSearchBtn.classList.add('bg-pink-200');
+          topSearchBtn.classList.remove('bg-white');
+        }
+      }
+      const activeTab = this.detectActiveChekiTab();
+      tabs.forEach(t => {
+        const navBtn = document.getElementById(`nav-${t}`);
+        if (!navBtn) return;
+        if (t === activeTab) {
+          navBtn.classList.remove('text-zinc-400');
+          navBtn.classList.add('text-cheki-accent', 'font-black');
+        } else {
+          navBtn.classList.add('text-zinc-400');
+          navBtn.classList.remove('text-cheki-accent', 'font-black');
+        }
+      });
+    }
 
     if (topBtn) {
       topBtn.innerHTML = isPc ? '📸 拍立得' : '🃏 小卡';
@@ -402,7 +693,8 @@ window.PCApp = {
     }
 
     const newSeries = { id: 'pcs_' + Date.now(), title, groupCols: cols, cardRatio, backImage: '', createdAt: Date.now(), slots };
-    await this.saveSeries(newSeries);
+    const savedOk = await this.saveSeries(newSeries);
+    if (!savedOk) return;
     this.state.activeSeriesId = newSeries.id;
     localStorage.setItem('pc_active_series_id', newSeries.id);
     this.closeCreateModal();
@@ -434,19 +726,29 @@ window.PCApp = {
   async editSeriesModifySlots(action) {
     const s = this.getActiveSeries();
     if (!s) return;
-    const cols = Math.max(1, Math.min(6, Number(document.getElementById('pcEditSeriesCols')?.value) || s.groupCols || 3));
+    const titleEl = document.getElementById('pcEditSeriesTitle');
+    const ratioEl = document.getElementById('pcEditSeriesRatio');
+    const colsEl = document.getElementById('pcEditSeriesCols');
+    const membersEl = document.getElementById('pcEditSeriesMembers');
+    const countEl = document.getElementById('pcEditSeriesSlotCount');
+
+    const draftTitle = titleEl ? titleEl.value : (s.title || '');
+    const draftRatio = ratioEl ? ratioEl.value : this.getSeriesRatioKey(s);
+    const cols = Math.max(1, Math.min(6, Number(colsEl?.value) || s.groupCols || 3));
+    const rawMembersText = membersEl ? membersEl.value : '';
+    let draftMemberLines = rawMembersText === '' ? [] : rawMembersText.split(/\r?\n/);
     const variants = ['A', 'B', 'C', 'D', 'E', 'F'];
 
     if (action === 'addRow' || action === 'addOne') {
       const addCount = action === 'addRow' ? cols : 1;
-      const nextGroup = Math.floor(s.slots.length / cols);
       for (let k = 0; k < addCount; k++) {
         const newIdx = s.slots.length + 1;
         const gIdx = Math.floor((newIdx - 1) / cols);
         const posInRow = (newIdx - 1) % cols;
-        const existingRowSlot = s.slots.find(x => (x.groupIdx ?? Math.floor((x.idx - 1) / cols)) === gIdx);
+        const existingRowSlot = s.slots.find(x => (typeof x.groupIdx === 'number' ? x.groupIdx : Math.floor(((x.idx || 1) - 1) / cols)) === gIdx);
+        const draftRowName = (draftMemberLines[gIdx] || '').trim();
         s.slots.push({
-          idx: newIdx, groupIdx: gIdx, member: existingRowSlot?.member || `成員 ${nextGroup + 1}`,
+          idx: newIdx, groupIdx: gIdx, member: draftRowName || existingRowSlot?.member || `成員 ${gIdx + 1}`,
           variant: variants[posInRow] || String(posInRow + 1),
           sampleImg: '', realImg: '', realBackImg: '', qty: 0, wish: false, rarity: 'N', note: ''
         });
@@ -458,8 +760,29 @@ window.PCApp = {
       if (tail.some(x => x.realImg || x.qty > 0) && !confirm(`最後 ${remCount} 格包含已掃描或點亮的真卡，確定刪除嗎？`)) return;
       s.slots.splice(s.slots.length - remCount, remCount);
     }
-    await this.saveSeries(s);
-    this.openEditSeriesModal();
+
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      await this.loadSeriesList();
+      this.renderDex();
+      return;
+    }
+
+    const nextGroups = Math.max(1, Math.ceil(s.slots.length / cols));
+    while (draftMemberLines.length < nextGroups) {
+      const gIdx = draftMemberLines.length;
+      const rowSlot = s.slots.find(x => (typeof x.groupIdx === 'number' ? x.groupIdx : Math.floor(((x.idx || 1) - 1) / cols)) === gIdx);
+      draftMemberLines.push(rowSlot?.member || `成員 ${gIdx + 1}`);
+    }
+    if ((action === 'remRow' || action === 'remOne') && draftMemberLines.length > nextGroups) {
+      draftMemberLines = draftMemberLines.slice(0, nextGroups);
+    }
+
+    if (titleEl) titleEl.value = draftTitle;
+    if (ratioEl) ratioEl.value = draftRatio;
+    if (colsEl) colsEl.value = String(cols);
+    if (membersEl) membersEl.value = draftMemberLines.join('\n');
+    if (countEl) countEl.textContent = String(s.slots.length);
     this.renderDex();
   },
 
@@ -480,7 +803,12 @@ window.PCApp = {
       if (memberLines[sl.groupIdx]) sl.member = memberLines[sl.groupIdx];
     });
 
-    await this.saveSeries(s);
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      await this.loadSeriesList();
+      this.renderDex();
+      return;
+    }
     this.closeEditSeriesModal();
     this.renderDex();
     if (typeof window.showChekiToast === 'function') window.showChekiToast('✅ 已更新系列設定！');
@@ -489,6 +817,7 @@ window.PCApp = {
   selectSeries(id) {
     this.state.activeSeriesId = id;
     localStorage.setItem('pc_active_series_id', id);
+    this.closeSlotModal?.();
     this.renderDex();
   },
 
@@ -497,12 +826,41 @@ window.PCApp = {
   async renameGroupMember(groupIdx) {
     const s = this.getActiveSeries();
     if (!s) return;
-    const sampleSlot = s.slots.find(x => x.groupIdx === groupIdx);
+    const cols = s.groupCols || 3;
+    const targetG = Number(groupIdx);
+    const getGroup = (sl) => (typeof sl.groupIdx === 'number' ? sl.groupIdx : Math.floor(((sl.idx || 1) - 1) / cols));
+    const sampleSlot = s.slots.find(x => getGroup(x) === targetG);
     const nextName = prompt('輸入此橫排成員名稱：', sampleSlot?.member || '');
     if (nextName === null) return;
-    s.slots.forEach(x => { if (x.groupIdx === groupIdx) x.member = nextName.trim() || `成員 ${groupIdx + 1}`; });
-    await this.saveSeries(s);
+    const finalName = nextName.trim() || `成員 ${targetG + 1}`;
+    s.slots.forEach(x => {
+      if (getGroup(x) === targetG) {
+        x.groupIdx = targetG;
+        x.member = finalName;
+      }
+    });
+    const ok = await this.saveSeries(s);
+    if (!ok) await this.loadSeriesList();
     this.renderDex();
+  },
+
+  async clearSeriesBackImage() {
+    const s = this.getActiveSeries();
+    if (!s || !s.backImage || !confirm('確定移除此系列的共用卡背圖片嗎？')) return;
+    s.backImage = '';
+    delete s.backRawRectImg;
+    delete s.backScanSrcImg;
+    delete s.backScanParams;
+    delete s.backRadiusPct;
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      await this.loadSeriesList();
+      this.renderDex();
+      return;
+    }
+    this.renderDex();
+    if (this.state.openSlotIdx > 0) this.onSlotClick(this.state.openSlotIdx);
+    if (typeof window.showChekiToast === 'function') window.showChekiToast('🗑️ 已移除系列共用卡背！');
   },
 
   // --------------------------------------------------------------------------
@@ -522,7 +880,7 @@ window.PCApp = {
     const s = this.getActiveSeries();
     if (!s) {
       root.innerHTML = `
-        <div class="neo-box bg-white rounded-3xl p-6 text-center space-y-3">
+        <div class="neo-box pc-empty-card bg-white rounded-3xl p-6 text-center space-y-3">
           <div class="text-4xl">🃏</div>
           <h2 class="font-black text-base text-zinc-900">小卡收集圖鑑 (Photocard Dex)</h2>
           <p class="text-xs font-bold text-zinc-500">支援官方預覽圖一鍵切格墊底，再掃描實物真卡點亮覆蓋 ✨</p>
@@ -548,41 +906,44 @@ window.PCApp = {
     groupMap.forEach(arr => { if (arr.every(x => x.qty > 0)) compGroups++; });
 
     root.innerHTML = `
-      <div class="neo-box bg-gradient-to-br from-indigo-50 via-white to-pink-50 rounded-2xl p-3 space-y-2.5">
+      <div class="neo-box pc-dex-header-card bg-gradient-to-br from-indigo-50 via-white to-pink-50 rounded-2xl p-3 space-y-2.5">
         <div class="flex items-center gap-1.5 w-full min-w-0">
           <select onchange="PCApp.selectSeries(this.value)" class="pc-series-select px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white font-black text-xs text-zinc-900">
-            ${this.state.seriesList.map(it => `<option value="${it.id}" ${it.id === s.id ? 'selected' : ''}>🃏 ${this.esc(it.title)} (${it.slots.filter(x => x.qty > 0).length}/${it.slots.length})</option>`).join('')}
+            ${this.state.seriesList.map(it => `<option value="${this.esc(it.id)}" ${it.id === s.id ? 'selected' : ''}>🃏 ${this.esc(it.title)} (${it.slots.filter(x => x.qty > 0).length}/${it.slots.length})</option>`).join('')}
           </select>
           <button type="button" onclick="PCApp.openCreateModal()" class="px-2.5 py-1.5 rounded-xl bg-cheki-accent text-white neo-btn font-black text-xs shrink-0 active:scale-95">＋新系列</button>
           <button type="button" onclick="PCApp.openEditSeriesModal()" class="px-2 py-1.5 rounded-xl bg-amber-100 border-2 border-cheki-dark font-black text-xs text-zinc-900 shrink-0 active:scale-95" title="編輯系列">✏️</button>
-          <button type="button" onclick="PCApp.deleteActiveSeries()" class="px-2 py-1.5 rounded-xl bg-zinc-100 border-2 border-cheki-dark font-black text-xs text-rose-600 shrink-0 active:scale-95" title="刪除系列">🗑️</button>
+          <button type="button" onclick="PCApp.deleteActiveSeries()" class="pc-dark-surface-btn px-2 py-1.5 rounded-xl bg-zinc-100 border-2 border-cheki-dark font-black text-xs text-rose-600 shrink-0 active:scale-95" title="刪除系列">🗑️</button>
         </div>
 
         <div class="w-full space-y-1.5">
           <div class="grid grid-cols-2 gap-1.5 w-full">
             <button type="button" onclick="PCApp.openSlicerModal()" class="py-1.5 px-2 rounded-xl bg-sky-200 hover:bg-sky-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">✂️ 預覽圖切格墊底</button>
-            <button type="button" onclick="PCApp.triggerSeriesBackUpload()" class="py-1.5 px-2 rounded-xl ${s.backImage ? 'bg-emerald-200' : 'bg-amber-200'} neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${s.backImage ? '✅ 更換共用卡背' : '🎴 設定共用卡背'}</button>
+            <div class="flex items-center gap-1 min-w-0">
+              <button type="button" onclick="PCApp.triggerSeriesBackUpload()" class="flex-1 min-w-0 py-1.5 px-2 rounded-xl ${s.backImage ? 'bg-emerald-200' : 'bg-amber-200'} neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${s.backImage ? '✅ 更換共用卡背' : '🎴 設定共用卡背'}</button>
+              ${s.backImage ? `<button type="button" id="pcClearSeriesBackBtn" onclick="PCApp.clearSeriesBackImage()" class="py-1.5 px-2 rounded-xl bg-rose-100 hover:bg-rose-200 border-2 border-cheki-dark font-black text-[11px] text-rose-700 shrink-0 active:scale-95" title="移除系列共用卡背">🗑️</button>` : ''}
+            </div>
           </div>
           <div class="grid grid-cols-3 gap-1.5 w-full">
             <button type="button" onclick="PCApp.openDownloadCenter()" class="py-1.5 px-1.5 rounded-xl bg-indigo-200 hover:bg-indigo-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">⬇️ 下載圖鑑</button>
             <button type="button" onclick="PCApp.openTradeSheetModal()" class="py-1.5 px-1.5 rounded-xl bg-pink-200 hover:bg-pink-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">🔁 譲/求換卡</button>
-            <button type="button" onclick="PCApp.openPcBackupModal()" class="py-1.5 px-1.5 rounded-xl bg-white hover:bg-zinc-100 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">💾 備份同步</button>
+            <button type="button" onclick="PCApp.openPcBackupModal()" class="pc-dark-surface-btn py-1.5 px-1.5 rounded-xl bg-white hover:bg-zinc-100 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">💾 備份同步</button>
           </div>
         </div>
 
         <div class="space-y-1">
-          <div class="flex items-center justify-between gap-1 text-[10.5px] font-black text-zinc-800">
+          <div class="pc-progress-meta flex items-center justify-between gap-1 text-[10.5px] font-black text-zinc-800">
             <span class="truncate min-w-0">✨ 已點亮 ${owned}/${s.slots.length} (${pct}%) · 📸 真卡 ${realScanned} 張</span>
             <span class="text-amber-600 shrink-0 whitespace-nowrap">👑 齊套 ${compGroups}/${groupMap.size} 組</span>
           </div>
-          <div class="w-full h-2.5 rounded-full bg-white border-2 border-cheki-dark overflow-hidden">
+          <div class="pc-progress-track w-full h-2.5 rounded-full bg-white border-2 border-cheki-dark overflow-hidden">
             <div class="h-full bg-gradient-to-r from-indigo-500 via-pink-500 to-amber-400 transition-all duration-300" style="width:${pct}%"></div>
           </div>
         </div>
 
         <div class="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
           ${[['ALL', '🗂️ 全部'], ['OWNED', '✨ 已擁有'], ['MISSING', '🔒 未點亮'], ['TRADE', '🔁 複數/求換']].map(([k, lab]) => `
-            <button type="button" onclick="PCApp.setFilter('${k}')" class="px-2.5 py-1 rounded-full border-2 border-cheki-dark text-[10px] font-black shrink-0 ${this.state.filter === k ? 'bg-indigo-600 text-white' : 'bg-white text-zinc-700'}">${lab}</button>
+            <button type="button" onclick="PCApp.setFilter('${k}')" class="pc-filter-pill px-2.5 py-1 rounded-full border-2 border-cheki-dark text-[10px] font-black shrink-0 ${this.state.filter === k ? 'pc-filter-pill-active bg-indigo-600 text-white' : 'bg-white text-zinc-700'}">${lab}</button>
           `).join('')}
         </div>
       </div>
@@ -598,9 +959,9 @@ window.PCApp = {
           if (visibleArr.length === 0) return '';
           const isComp = arr.every(x => x.qty > 0);
           return `
-            <div class="neo-box rounded-2xl p-2.5 space-y-2 ${isComp ? 'bg-gradient-to-r from-amber-50/90 via-white to-pink-50/90' : 'bg-white'}">
+            <div class="neo-box pc-group-card rounded-2xl p-2.5 space-y-2 ${isComp ? 'pc-group-complete bg-gradient-to-r from-amber-50/90 via-white to-pink-50/90' : 'bg-white'}">
               <div class="flex items-center justify-between px-0.5">
-                <button type="button" onclick="PCApp.renameGroupMember(${gIdx})" class="font-black text-xs text-zinc-900 flex items-center gap-1 truncate">
+                <button type="button" onclick="PCApp.renameGroupMember(${gIdx})" class="pc-member-title-btn font-black text-xs text-zinc-900 flex items-center gap-1 truncate">
                   <span>👤 ${this.esc(arr[0]?.member || '')}</span>
                   <span class="text-[10px] text-zinc-400">✎</span>
                 </button>
@@ -654,10 +1015,53 @@ window.PCApp = {
   // --------------------------------------------------------------------------
   // 單張小卡 3D 檢視、操作與資料筆記編輯（原生單次組裝）
   // --------------------------------------------------------------------------
-  onSlotClick(slotIdx) {
+  closeSlotModal() {
+    document.getElementById('pcSlotModal')?.classList.add('hidden');
+    this.state.openSlotIdx = -1;
+  },
+
+  captureOpenSlotDraft(slotIdx) {
+    const modal = document.getElementById('pcSlotModal');
+    const body = document.getElementById('pcSlotModalBody');
+    const memberEl = document.getElementById('pcEditSlotMember');
+    if (!modal || modal.classList.contains('hidden') || this.state.openSlotIdx !== slotIdx || !memberEl) {
+      return null;
+    }
+    return {
+      member: memberEl.value,
+      variant: document.getElementById('pcEditSlotVariant')?.value ?? '',
+      applyRow: Boolean(document.getElementById('pcEditSlotApplyRowCb')?.checked),
+      acquiredDate: document.getElementById('pcEditSlotDate')?.value ?? '',
+      note: document.getElementById('pcEditSlotNote')?.value ?? '',
+      bodyScrollTop: body?.scrollTop || 0,
+      modalScrollTop: modal.scrollTop || 0
+    };
+  },
+
+  onSlotClick(slotIdx, opts = {}) {
     const s = this.getActiveSeries();
     const slot = s?.slots.find(x => x.idx === slotIdx);
     if (!s || !slot) return;
+
+    const modal = document.getElementById('pcSlotModal');
+    const body = document.getElementById('pcSlotModalBody');
+    const isSameOpenSlot = Boolean(modal && !modal.classList.contains('hidden') && this.state.openSlotIdx === slotIdx);
+    const preserved = opts?.discardDraft ? null : this.captureOpenSlotDraft(slotIdx);
+    const prevBodyScroll = preserved ? preserved.bodyScrollTop : (isSameOpenSlot ? (body?.scrollTop || 0) : 0);
+    const prevModalScroll = preserved ? preserved.modalScrollTop : (isSameOpenSlot ? (modal?.scrollTop || 0) : 0);
+
+    const formMember = preserved ? preserved.member : (slot.member || '');
+    const formVariant = preserved ? preserved.variant : (slot.variant || '');
+    const formApplyRow = preserved ? preserved.applyRow : false;
+    const formDate = preserved ? preserved.acquiredDate : (slot.acquiredDate || '');
+    const formNote = preserved ? preserved.note : (slot.note || '');
+    const hasUnsavedDraft = Boolean(preserved && (
+      preserved.member !== (slot.member || '') ||
+      preserved.variant !== (slot.variant || '') ||
+      preserved.applyRow ||
+      preserved.acquiredDate !== (slot.acquiredDate || '') ||
+      preserved.note !== (slot.note || '')
+    ));
 
     const spec = this.getSeriesRatioSpec(s);
     const frontRad = this.getSlotCssRadius(slot.radiusPct, s);
@@ -672,14 +1076,13 @@ window.PCApp = {
       : 'bg-zinc-400 p-[2.5px]';
     const foilHtml = slot.rarity === 'SIGN' ? '<div class="pc-sign-foil"></div>' : (slot.rarity === 'HOLO' ? '<div class="pc-holo-foil"></div>' : '');
 
-    const body = document.getElementById('pcSlotModalBody');
     body.innerHTML = `
       <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
         <div>
           <span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">${numStr} · 款式 ${this.esc(slot.variant)}</span>
           <h4 class="font-black text-base mt-0.5">${this.esc(slot.member)}</h4>
         </div>
-        <button type="button" onclick="document.getElementById('pcSlotModal').classList.add('hidden')" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm">✕</button>
+        <button type="button" onclick="PCApp.closeSlotModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm">✕</button>
       </div>
 
       <!-- 3D 全息傾斜與翻面舞台 -->
@@ -726,34 +1129,62 @@ window.PCApp = {
           ` : ''}
         </div>
 
-        ${(!slot.realImg && slot.realBackImg) ? `
-          <button type="button" onclick="PCApp.moveBackImgToFront(${slot.idx})" class="w-full py-2 rounded-xl bg-indigo-100 border-2 border-cheki-dark font-black text-[11px] text-indigo-900 active:scale-95">
-            🔄 將剛拍的背面相片直接移作正面真卡
-          </button>
-        ` : ''}
-
-        ${imgSrc ? `
-          <div class="grid ${slot.realBackImg ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5 pt-0.5">
-            <button type="button" onclick="PCApp.editSavedSlotImage(${slot.idx}, 'front')" class="py-2 px-2 rounded-xl bg-amber-200 hover:bg-amber-300 border-2 border-cheki-dark font-black text-[11px] text-zinc-950 active:scale-95">
-              🎨 編輯正面圖片（調光/圓角/重裁）
+        ${slot.realBackImg ? (!slot.realImg ? `
+          <div class="grid grid-cols-2 gap-1.5">
+            <button type="button" onclick="PCApp.moveBackImgToFront(${slot.idx})" class="py-2 px-1.5 rounded-xl bg-indigo-100 border-2 border-cheki-dark font-black text-[11px] text-indigo-900 active:scale-95">
+              🔄 移作正面真卡
             </button>
+            <button type="button" onclick="PCApp.clearSlotBackImg(${slot.idx})" class="py-2 px-1.5 rounded-xl bg-rose-50 border-2 border-cheki-dark font-black text-[11px] text-rose-700 active:scale-95">
+              🗑️ 移除獨立卡背
+            </button>
+          </div>
+        ` : `
+          <button type="button" onclick="PCApp.clearSlotBackImg(${slot.idx})" class="w-full py-1.5 rounded-xl bg-rose-50 border-2 border-cheki-dark font-black text-[11px] text-rose-700 active:scale-95">
+            🗑️ 移除獨立卡背
+          </button>
+        `) : ''}
+
+        ${(imgSrc || slot.realBackImg) ? `
+          <div class="grid ${(imgSrc && slot.realBackImg) ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5 pt-0.5">
+            ${imgSrc ? `
+              <button type="button" onclick="PCApp.editSavedSlotImage(${slot.idx}, 'front')" class="py-2 px-2 rounded-xl bg-amber-200 hover:bg-amber-300 border-2 border-cheki-dark font-black text-[11px] text-zinc-950 active:scale-95">
+                🎨 編輯正面圖片（調光/圓角/重裁）
+              </button>
+            ` : ''}
             ${slot.realBackImg ? `
               <button type="button" onclick="PCApp.editSavedSlotImage(${slot.idx}, 'back')" class="py-2 px-2 rounded-xl bg-amber-100 hover:bg-amber-200 border-2 border-cheki-dark font-black text-[11px] text-zinc-900 active:scale-95">
-                🎨 編輯背面圖片
+                🎨 編輯背面圖片${!imgSrc ? '（調光/圓角/重裁）' : ''}
               </button>
             ` : ''}
           </div>
 
-          <button type="button" onclick="PCApp.openAiRemasterModal(${slot.idx}, 'front')" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
-            <span>✨</span><span>${slot.isAiHD ? 'Gemini AI 重新高清化 / 換模式' : 'Gemini AI 超高清化（去反光・保真五官）'}</span>
-          </button>
-
-          ${slot.preAiRealImg ? `
-            <button type="button" onclick="PCApp.undoSlotAiRemaster(${slot.idx})" class="w-full py-1.5 rounded-xl bg-amber-50 border-2 border-cheki-dark text-amber-900 font-black text-[11px] active:scale-95">
-              ↩️ 還原 AI 高清化前的原始掃描圖
+          ${imgSrc ? `
+            <button type="button" onclick="PCApp.openAiRemasterModal(${slot.idx}, 'front')" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
+              <span>✨</span><span>${slot.isAiHD ? 'Gemini AI 重新高清化 / 換模式' : 'Gemini AI 超高清化（去反光・保真五官）'}</span>
             </button>
-          ` : ''}
+          ` : `
+            <button type="button" onclick="PCApp.openAiRemasterModal(${slot.idx}, 'back')" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
+              <span>✨</span><span>Gemini AI 背面超高清化（去反光・保真簽名）</span>
+            </button>
+          `}
+        ` : ''}
 
+        ${(slot.preAiRealImg || slot.preAiBackImg) ? `
+          <div class="grid ${(slot.preAiRealImg && slot.preAiBackImg) ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5">
+            ${slot.preAiRealImg ? `
+              <button type="button" onclick="PCApp.undoSlotAiRemaster(${slot.idx}, 'front')" class="py-1.5 px-2 rounded-xl bg-amber-50 border-2 border-cheki-dark text-amber-900 font-black text-[11px] active:scale-95">
+                ↩️ 還原正面 AI 前原圖
+              </button>
+            ` : ''}
+            ${slot.preAiBackImg ? `
+              <button type="button" onclick="PCApp.undoSlotAiRemaster(${slot.idx}, 'back')" class="py-1.5 px-2 rounded-xl bg-amber-50 border-2 border-cheki-dark text-amber-900 font-black text-[11px] active:scale-95">
+                ↩️ 還原背面 AI 前原圖
+              </button>
+            ` : ''}
+          </div>
+        ` : ''}
+
+        ${(imgSrc || backSrc) ? (imgSrc ? `
           <div class="pt-1 border-t border-zinc-200 grid ${backSrc ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5">
             <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'front')" class="py-2 px-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 border-2 border-cheki-dark font-black text-[11px] text-blue-950 active:scale-95">
               ⬇️ ${slot.realImg ? '下載真卡' : '下載底圖'}
@@ -767,7 +1198,13 @@ window.PCApp = {
               🖼️ ${backSrc ? '雙面紀念卡' : '收藏展示卡'}
             </button>
           </div>
-        ` : ''}
+        ` : `
+          <div class="pt-1 border-t border-zinc-200">
+            <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'back')" class="w-full py-2 px-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 border-2 border-cheki-dark font-black text-[11px] text-blue-950 active:scale-95">
+              ⬇️ 下載背面圖片
+            </button>
+          </div>
+        `) : ''}
       </div>
 
       <!-- 持有數量、稀有度與求換標記 -->
@@ -794,35 +1231,46 @@ window.PCApp = {
       <div class="rounded-2xl border-2 border-cheki-dark bg-white p-3 space-y-2 text-xs">
         <div class="flex items-center justify-between">
           <span class="font-black text-zinc-900">📝 編輯小卡資料與筆記</span>
-          ${slot.note ? `<span class="text-[10px] font-bold text-emerald-700">✓ 已有筆記</span>` : ''}
+          ${hasUnsavedDraft
+            ? `<span id="pcSlotUnsavedBadge" class="text-[10px] font-black text-amber-800 bg-amber-100 border border-amber-400 px-1.5 py-0.5 rounded-full">⚠️ 有未儲存修改</span>`
+            : (slot.note ? `<span class="text-[10px] font-bold text-emerald-700">✓ 已有筆記</span>` : '')}
         </div>
         <div class="grid grid-cols-2 gap-1.5">
           <div>
             <label class="text-[10px] font-black text-zinc-500 block mb-0.5">👤 成員名稱</label>
-            <input id="pcEditSlotMember" type="text" value="${this.esc(slot.member || '')}" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-bold text-xs">
+            <input id="pcEditSlotMember" type="text" value="${this.esc(formMember)}" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-bold text-xs">
           </div>
           <div>
             <label class="text-[10px] font-black text-zinc-500 block mb-0.5">🏷️ 款式名稱</label>
-            <input id="pcEditSlotVariant" type="text" value="${this.esc(slot.variant || '')}" placeholder="例：A / 和服 / 親簽" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-bold text-xs">
+            <input id="pcEditSlotVariant" type="text" value="${this.esc(formVariant)}" placeholder="例：A / 和服 / 親簽" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-bold text-xs">
           </div>
         </div>
         <label class="flex items-center gap-1.5 text-[10px] font-bold text-zinc-600 cursor-pointer">
-          <input id="pcEditSlotApplyRowCb" type="checkbox" class="w-3.5 h-3.5 accent-indigo-600 rounded">
+          <input id="pcEditSlotApplyRowCb" type="checkbox" ${formApplyRow ? 'checked' : ''} class="w-3.5 h-3.5 accent-indigo-600 rounded">
           <span>同時將此成員名稱套用至同排全部款式</span>
         </label>
         <div>
           <label class="text-[10px] font-black text-zinc-500 block mb-0.5">📅 入手日期（選填）</label>
-          <input id="pcEditSlotDate" type="date" value="${this.esc(slot.acquiredDate || '')}" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-black text-xs">
+          <input id="pcEditSlotDate" type="date" value="${this.esc(formDate)}" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-black text-xs">
         </div>
         <div>
           <label class="text-[10px] font-black text-zinc-500 block mb-0.5">💬 小卡筆記（抽中經過 / 換卡對象 / 價格等）</label>
-          <textarea id="pcEditSlotNote" rows="2" placeholder="寫低呢張小卡嘅回憶或購入紀錄..." class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-bold text-xs">${this.esc(slot.note || '')}</textarea>
+          <textarea id="pcEditSlotNote" rows="2" placeholder="寫低呢張小卡嘅回憶或購入紀錄..." class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-bold text-xs">${this.esc(formNote)}</textarea>
         </div>
         <button type="button" onclick="PCApp.saveSlotMetaEdit(${slot.idx})" class="w-full py-2 rounded-xl bg-indigo-600 text-white neo-btn font-black text-xs active:scale-95">💾 儲存小卡資料與筆記</button>
       </div>
     `;
 
-    document.getElementById('pcSlotModal')?.classList.remove('hidden');
+    modal?.classList.remove('hidden');
+    this.state.openSlotIdx = slot.idx;
+    if (body) body.scrollTop = prevBodyScroll;
+    if (modal) modal.scrollTop = prevModalScroll;
+    if ((prevBodyScroll > 0 || prevModalScroll > 0) && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (body) body.scrollTop = prevBodyScroll;
+        if (modal) modal.scrollTop = prevModalScroll;
+      });
+    }
     this.bind3DTiltCard(slot.idx);
   },
 
@@ -885,7 +1333,11 @@ window.PCApp = {
       this.state.justUnlockedIdx = slot.idx;
       if (typeof window.fireCheerConfetti === 'function') window.fireCheerConfetti();
     }
-    await this.saveSeries(s);
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      this.state.justUnlockedIdx = -1;
+      await this.loadSeriesList();
+    }
     this.onSlotClick(slotIdx);
     this.renderDex();
   },
@@ -895,7 +1347,8 @@ window.PCApp = {
     const slot = s?.slots.find(x => x.idx === slotIdx);
     if (!slot) return;
     slot[key] = val;
-    await this.saveSeries(s);
+    const ok = await this.saveSeries(s);
+    if (!ok) await this.loadSeriesList();
     this.onSlotClick(slotIdx);
     this.renderDex();
   },
@@ -921,9 +1374,14 @@ window.PCApp = {
     slot.acquiredDate = (document.getElementById('pcEditSlotDate')?.value || '').trim();
     slot.note = (document.getElementById('pcEditSlotNote')?.value || '').trim();
 
-    await this.saveSeries(s);
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      await this.loadSeriesList();
+      this.renderDex();
+      return;
+    }
     if (typeof window.showChekiToast === 'function') window.showChekiToast('✅ 已更新小卡資料與筆記！');
-    this.onSlotClick(slotIdx);
+    this.onSlotClick(slotIdx, { discardDraft: true });
     this.renderDex();
   },
 
@@ -934,10 +1392,40 @@ window.PCApp = {
     slot.realImg = '';
     delete slot.rawRectImg;
     delete slot.preAiRealImg;
+    delete slot.scanSrcImg;
+    delete slot.scanParams;
+    delete slot.scanSyncedLen;
     slot.isAiHD = false;
-    await this.saveSeries(s);
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      await this.loadSeriesList();
+      this.renderDex();
+      return;
+    }
     this.onSlotClick(slotIdx);
     this.renderDex();
+  },
+
+  async clearSlotBackImg(slotIdx) {
+    const s = this.getActiveSeries();
+    const slot = s?.slots.find(x => x.idx === slotIdx);
+    if (!s || !slot || !slot.realBackImg || !confirm('確定移除此格獨立背面圖片嗎？')) return;
+    slot.realBackImg = '';
+    delete slot.rawRectBackImg;
+    delete slot.preAiBackImg;
+    delete slot.scanSrcBackImg;
+    delete slot.scanBackParams;
+    delete slot.scanBackSyncedLen;
+    delete slot.backRadiusPct;
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      await this.loadSeriesList();
+      this.renderDex();
+      return;
+    }
+    this.onSlotClick(slotIdx);
+    this.renderDex();
+    if (typeof window.showChekiToast === 'function') window.showChekiToast('🗑️ 已移除此格獨立背面圖片！');
   },
 
   async moveBackImgToFront(slotIdx) {
@@ -946,38 +1434,99 @@ window.PCApp = {
     if (!s || !slot || !slot.realBackImg) return;
     slot.realImg = slot.realBackImg;
     slot.realBackImg = '';
-    if (slot.rawRectBackImg) { slot.rawRectImg = slot.rawRectBackImg; delete slot.rawRectBackImg; }
+    delete slot.rawRectImg;
+    delete slot.rawRectBackImg;
+    if (slot.scanSrcBackImg && slot.scanBackParams) {
+      slot.scanSrcImg = slot.scanSrcBackImg;
+      slot.scanParams = slot.scanBackParams;
+      slot.scanSyncedLen = slot.realImg.length;
+    } else {
+      delete slot.scanSrcImg;
+      delete slot.scanParams;
+      delete slot.scanSyncedLen;
+    }
+    delete slot.scanSrcBackImg;
+    delete slot.scanBackParams;
+    delete slot.scanBackSyncedLen;
+    if (slot.preAiBackImg) {
+      slot.preAiRealImg = slot.preAiBackImg;
+      delete slot.preAiBackImg;
+      slot.isAiHD = true;
+    } else {
+      delete slot.preAiRealImg;
+      slot.isAiHD = false;
+    }
     if (typeof slot.backRadiusPct === 'number') { slot.radiusPct = slot.backRadiusPct; delete slot.backRadiusPct; }
     if ((slot.qty || 0) === 0) {
       slot.qty = 1; slot.wish = false; this.state.justUnlockedIdx = slot.idx;
       if (typeof window.fireCheerConfetti === 'function') window.fireCheerConfetti();
     }
-    await this.saveSeries(s);
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      this.state.justUnlockedIdx = -1;
+      await this.loadSeriesList();
+      this.renderDex();
+      return;
+    }
     this.onSlotClick(slotIdx);
     this.renderDex();
     if (typeof window.showChekiToast === 'function') window.showChekiToast('✨ 已移至正面真卡並點亮圖鑑！');
   },
 
-  async undoSlotAiRemaster(slotIdx) {
+  async undoSlotAiRemaster(slotIdx, side = 'front') {
     const s = this.getActiveSeries();
     const slot = s?.slots.find(x => x.idx === slotIdx);
-    if (!s || !slot || !slot.preAiRealImg || !confirm('確定還原至 AI 高清化之前的原始掃描圖嗎？')) return;
+    if (!s || !slot) return;
+    if (side === 'back') {
+      if (!slot.preAiBackImg || !confirm('確定還原背面至 AI 高清化之前的原始掃描圖嗎？')) return;
+      slot.realBackImg = slot.preAiBackImg;
+      delete slot.preAiBackImg;
+      delete slot.rawRectBackImg;
+      if (slot.scanSrcBackImg) slot.scanBackSyncedLen = slot.realBackImg.length;
+      this.state.autoFlipSlotOnce = slot.idx;
+      const ok = await this.saveSeries(s);
+      if (!ok) {
+        this.state.autoFlipSlotOnce = -1;
+        await this.loadSeriesList();
+        this.renderDex();
+        return;
+      }
+      this.onSlotClick(slotIdx);
+      this.renderDex();
+      if (typeof window.showChekiToast === 'function') window.showChekiToast('↩️ 已還原背面至 AI 修圖前的原始圖！');
+      return;
+    }
+    if (!slot.preAiRealImg || !confirm('確定還原至 AI 高清化之前的原始掃描圖嗎？')) return;
     slot.realImg = slot.preAiRealImg;
     delete slot.preAiRealImg;
     delete slot.rawRectImg;
+    if (slot.scanSrcImg) slot.scanSyncedLen = slot.realImg.length;
     slot.isAiHD = false;
-    await this.saveSeries(s);
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      await this.loadSeriesList();
+      this.renderDex();
+      return;
+    }
     this.onSlotClick(slotIdx);
     this.renderDex();
     if (typeof window.showChekiToast === 'function') window.showChekiToast('↩️ 已還原至 AI 修圖前的原始真卡！');
   },
 
   async start() {
+    if (!this._boundPageHideCam && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      this._boundPageHideCam = true;
+      window.addEventListener('pagehide', () => this.stopLiveCamera());
+    }
     this.mountCoreUI();
     this.mountSlicerAndScannerUI?.();
     this.mountAiAndExportUI?.();
     await this.loadSeriesList();
-    setTimeout(() => this.mountHeaderSwitchBtn(), 820);
+    if (typeof window.onChekiPluginsReady === 'function') {
+      window.onChekiPluginsReady(() => this.mountHeaderSwitchBtn());
+    } else {
+      this.mountHeaderSwitchBtn();
+    }
   }
 };
 // === [重構版 B 段貼在此行正下方] ===
@@ -986,6 +1535,7 @@ window.PCApp = {
 // ============================================================================
 Object.assign(PCApp, {
   liveCamStream: null,
+  _liveCamReqSeq: 0,
   _scanRaf: null,
   _scanEnhanceTimer: null,
 
@@ -1810,8 +2360,8 @@ Object.assign(PCApp, {
 
     const isBack = side === 'back';
     const hasLossless = isBack
-      ? Boolean(slot.scanSrcBackImg && slot.scanBackParams && (!slot.scanBackSyncedLen || slot.scanBackSyncedLen === (slot.rawRectBackImg || '').length))
-      : Boolean(slot.scanSrcImg && slot.scanParams && !slot.isAiHD && (!slot.scanSyncedLen || slot.scanSyncedLen === (slot.rawRectImg || '').length));
+      ? Boolean(slot.scanSrcBackImg && slot.scanBackParams && (!slot.scanBackSyncedLen || slot.scanBackSyncedLen === (slot.rawRectBackImg || slot.realBackImg || '').length))
+      : Boolean(slot.scanSrcImg && slot.scanParams && !slot.isAiHD && (!slot.scanSyncedLen || slot.scanSyncedLen === (slot.rawRectImg || slot.realImg || '').length));
 
     const src = hasLossless
       ? (isBack ? slot.scanSrcBackImg : slot.scanSrcImg)
@@ -1854,11 +2404,9 @@ Object.assign(PCApp, {
     this.updateScannerControlsUI();
   },
 
-  async setScanCardRatio(ratioKey) {
+  setScanCardRatio(ratioKey) {
     if (!this.CARD_RATIOS[ratioKey]) return;
     this.scanner.ratioKey = ratioKey;
-    const s = this.getActiveSeries();
-    if (s) { s.cardRatio = ratioKey; await this.saveSeries(s); this.renderDex(); }
     this.updateScannerControlsUI();
     this.applyCanvasBoxForCurrentMode();
     if (this.scanner.rawHiResImg) {
@@ -1951,6 +2499,7 @@ Object.assign(PCApp, {
   },
 
   loadSourceImageToScanner(imgObj, defaultMode = 'quad') {
+    this.stopLiveCamera();
     const sc = this.scanner;
     sc.rawHiResImg = this.makeScaledCanvas(imgObj, 1500);
     sc.rawPreviewImg = this.makeScaledCanvas(imgObj, 720);
@@ -1977,6 +2526,7 @@ Object.assign(PCApp, {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    this.stopLiveCamera();
     const objUrl = URL.createObjectURL(file);
     const im = new Image();
     im.onload = () => {
@@ -1994,27 +2544,54 @@ Object.assign(PCApp, {
   async startLiveCamera() {
     if (!navigator.mediaDevices?.getUserMedia) return document.getElementById('pcScanCamInput')?.click();
     this.stopLiveCamera();
+    const reqSeq = this._liveCamReqSeq;
+    const isStale = () => {
+      const m = document.getElementById('pcScanModal');
+      return reqSeq !== this._liveCamReqSeq || !m || m.classList.contains('hidden');
+    };
+    let stream = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: false
       });
-      this.liveCamStream = stream;
-      const vid = document.getElementById('pcLiveCamVideo');
-      if (vid) {
-        vid.srcObject = stream;
-        await vid.play();
-        document.getElementById('pcLiveCamWrap')?.classList.remove('hidden');
-        document.getElementById('pcScanCanvas')?.classList.add('hidden');
+      if (isStale()) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        return;
       }
+      const vid = document.getElementById('pcLiveCamVideo');
+      if (!vid) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        return;
+      }
+      this.liveCamStream = stream;
+      vid.srcObject = stream;
+      await vid.play();
+      if (isStale() || this.liveCamStream !== stream) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        if (this.liveCamStream === stream) this.liveCamStream = null;
+        if (vid.srcObject === stream) vid.srcObject = null;
+        return;
+      }
+      document.getElementById('pcLiveCamWrap')?.classList.remove('hidden');
+      document.getElementById('pcScanCanvas')?.classList.add('hidden');
     } catch (_) {
-      document.getElementById('pcScanCamInput')?.click();
+      if (stream) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        if (this.liveCamStream === stream) this.liveCamStream = null;
+        const vid = document.getElementById('pcLiveCamVideo');
+        if (vid && vid.srcObject === stream) vid.srcObject = null;
+      }
+      if (!isStale()) {
+        document.getElementById('pcScanCamInput')?.click();
+      }
     }
   },
 
   stopLiveCamera() {
+    this._liveCamReqSeq = (this._liveCamReqSeq || 0) + 1;
     if (this.liveCamStream) {
-      this.liveCamStream.getTracks().forEach(t => t.stop());
+      this.liveCamStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
       this.liveCamStream = null;
     }
     const vid = document.getElementById('pcLiveCamVideo');
@@ -2221,6 +2798,46 @@ Object.assign(PCApp, {
     if (!silent && typeof window.triggerHaptic === 'function') window.triggerHaptic(12);
   },
 
+  applyCanvasPixelFilter(ctx, x, y, w, h, opts = {}) {
+    const bright = typeof opts.bright === 'number' ? opts.bright : 100;
+    const contrast = typeof opts.contrast === 'number' ? opts.contrast : 100;
+    const grayscale = Boolean(opts.grayscale);
+    if ((!grayscale && bright === 100 && contrast === 100) || !ctx || w <= 0 || h <= 0) return true;
+
+    const bMul = bright / 100;
+    const cMul = contrast / 100;
+    const lut = new Uint8ClampedArray(256);
+    for (let i = 0; i < 256; i++) {
+      lut[i] = Math.round((i * bMul - 127.5) * cMul + 127.5);
+    }
+
+    try {
+      const imgData = ctx.getImageData(x, y, w, h);
+      const d = imgData.data;
+      if (grayscale) {
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] === 0) continue;
+          const g = Math.round(0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]);
+          const v = lut[g];
+          d[i] = v;
+          d[i + 1] = v;
+          d[i + 2] = v;
+        }
+      } else {
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] === 0) continue;
+          d[i] = lut[d[i]];
+          d[i + 1] = lut[d[i + 1]];
+          d[i + 2] = lut[d[i + 2]];
+        }
+      }
+      ctx.putImageData(imgData, x, y);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  },
+
   applyCardPixelEnhance(ctx, w, h, deglare, sharpen) {
     if (deglare <= 0 && sharpen <= 0) return;
     const imgData = ctx.getImageData(0, 0, w, h), d = imgData.data;
@@ -2305,7 +2922,11 @@ Object.assign(PCApp, {
     tmp.width = width; tmp.height = height;
     if (!srcImg) return tmp;
 
-    const tCtx = tmp.getContext('2d', { willReadFrequently: applyEnhance });
+    const bright = typeof sc.bright === 'number' ? sc.bright : 100;
+    const contrast = typeof sc.contrast === 'number' ? sc.contrast : 100;
+    const needTone = bright !== 100 || contrast !== 100;
+
+    const tCtx = tmp.getContext('2d', { willReadFrequently: Boolean(applyEnhance || needTone) });
     tCtx.fillStyle = '#111113';
     tCtx.fillRect(0, 0, width, height);
 
@@ -2315,7 +2936,6 @@ Object.assign(PCApp, {
     const tf = this.computeClampedTransform(width, height, iw, ih, isExport);
 
     tCtx.save();
-    if (sc.bright !== 100 || sc.contrast !== 100) tCtx.filter = `brightness(${sc.bright}%) contrast(${sc.contrast}%)`;
     tCtx.translate(width / 2 + tf.ox, height / 2 + tf.oy);
     tCtx.rotate(tf.fineRad);
     tCtx.scale(tf.finalScale, tf.finalScale);
@@ -2323,6 +2943,9 @@ Object.assign(PCApp, {
     tCtx.drawImage(srcImg, -srcImg.width / 2, -srcImg.height / 2);
     tCtx.restore();
 
+    if (needTone) {
+      this.applyCanvasPixelFilter(tCtx, 0, 0, width, height, { bright, contrast, grayscale: false });
+    }
     if (applyEnhance && (sc.deglare > 0 || sc.sharpen > 0)) {
       this.applyCardPixelEnhance(tCtx, width, height, sc.deglare, sc.sharpen);
     }
@@ -2501,8 +3124,8 @@ Object.assign(PCApp, {
       }
 
       // 1. 留底未裁切原始相片與完整編輯參數（支援日後無限次重調四角、水平角度與濾鏡）
-      const srcBaseCv = sc.rawHiResImg ? this.makeScaledCanvas(sc.rawHiResImg, 1280) : null;
-      const scanSrcUrl = srcBaseCv ? srcBaseCv.toDataURL('image/jpeg', 0.86) : '';
+      const srcBaseCv = sc.rawHiResImg ? this.makeScaledCanvas(sc.rawHiResImg, 1120) : null;
+      const scanSrcUrl = srcBaseCv ? srcBaseCv.toDataURL('image/jpeg', 0.82) : '';
       const scanParams = {
         ratioKey: sc.ratioKey || '63x88',
         quadPts: sc.quadPts.map(p => ({ x: Number(p.x.toFixed(4)), y: Number(p.y.toFixed(4)) })),
@@ -2517,28 +3140,21 @@ Object.assign(PCApp, {
         radiusPct: sc.radiusPct ?? 6
       };
 
-      // 2. 生成已拉直未切圓角底圖（供 Gemini AI 對齊使用）與最終圓角卡片圖
+      // 2. 生成單一拉直矩形高清 JPEG 圖檔（圓角統一由圖鑑 CSS 與 PNG/ZIP 匯出即時裁切，避免 iOS Safari PNG 多 MB 膨脹與雙份底圖冗餘）
       const rectOut = this.renderUnclippedRectCanvas(spec.w, spec.h, true, true);
-      const rawRectUrl = rectOut.toDataURL('image/jpeg', 0.88);
-
-      const outCanvas = document.createElement('canvas');
-      outCanvas.width = spec.w; outCanvas.height = spec.h;
-      const oCtx = outCanvas.getContext('2d');
-      const rPx = spec.w * ((sc.radiusPct ?? 0) / 100);
-      if (rPx > 0.5) { this.pcRoundRectPath(oCtx, 0, 0, spec.w, spec.h, rPx); oCtx.clip(); }
-      oCtx.drawImage(rectOut, 0, 0);
-
-      let dataUrl = outCanvas.toDataURL('image/webp', 0.90);
-      if (!dataUrl.startsWith('data:image/webp')) {
-        dataUrl = rPx > 0.5 ? outCanvas.toDataURL('image/png') : outCanvas.toDataURL('image/jpeg', 0.91);
-      }
+      const dataUrl = rectOut.toDataURL('image/jpeg', 0.90);
 
       if (sc.targetSide === 'seriesBack') {
         s.backImage = dataUrl;
-        s.backRawRectImg = rawRectUrl;
+        delete s.backRawRectImg;
         s.backRadiusPct = sc.radiusPct;
         if (scanSrcUrl) { s.backScanSrcImg = scanSrcUrl; s.backScanParams = scanParams; }
-        await this.saveSeries(s);
+        const okBack = await this.saveSeries(s);
+        if (!okBack) {
+          await this.loadSeriesList();
+          this.renderDex();
+          return;
+        }
         this.closeCardScanner();
         this.renderDex();
         if (typeof window.showChekiToast === 'function') window.showChekiToast('🎴 已儲存系列共用卡背！');
@@ -2549,30 +3165,39 @@ Object.assign(PCApp, {
       if (!slot) return;
       if (sc.targetSide === 'back') {
         slot.realBackImg = dataUrl;
-        slot.rawRectBackImg = rawRectUrl;
+        delete slot.rawRectBackImg;
         slot.backRadiusPct = sc.radiusPct;
         if (scanSrcUrl) {
           slot.scanSrcBackImg = scanSrcUrl;
           slot.scanBackParams = scanParams;
-          slot.scanBackSyncedLen = rawRectUrl.length;
+          slot.scanBackSyncedLen = dataUrl.length;
         }
         this.state.autoFlipSlotOnce = slot.idx;
       } else {
         slot.realImg = dataUrl;
-        slot.rawRectImg = rawRectUrl;
+        delete slot.rawRectImg;
         slot.radiusPct = sc.radiusPct;
         slot.isAiHD = false;
         if (scanSrcUrl) {
           slot.scanSrcImg = scanSrcUrl;
           slot.scanParams = scanParams;
-          slot.scanSyncedLen = rawRectUrl.length;
+          slot.scanSyncedLen = dataUrl.length;
         }
         if ((slot.qty || 0) === 0) {
           slot.qty = 1; slot.wish = false; this.state.justUnlockedIdx = slot.idx;
-          if (typeof window.fireCheerConfetti === 'function') window.fireCheerConfetti();
         }
       }
-      await this.saveSeries(s);
+      const savedOk = await this.saveSeries(s);
+      if (!savedOk) {
+        this.state.justUnlockedIdx = -1;
+        this.state.autoFlipSlotOnce = -1;
+        await this.loadSeriesList();
+        this.renderDex();
+        return;
+      }
+      if (sc.targetSide !== 'back' && this.state.justUnlockedIdx === slot.idx && typeof window.fireCheerConfetti === 'function') {
+        window.fireCheerConfetti();
+      }
       this.closeCardScanner();
       this.onSlotClick(slot.idx);
       this.renderDex();
@@ -2675,10 +3300,39 @@ Object.assign(PCApp, {
   };
 
   const AI_MODELS = [
-    { id: 'gemini-2.5-flash-image', label: '⚡ Gemini 2.5 Flash Image（推薦・快速高質）' },
-    { id: 'gemini-3-pro-image-preview', label: '👑 Gemini 3 Pro Image（旗艦精細）' },
-    { id: 'gemini-2.0-flash-exp-image-generation', label: '🧩 Gemini 2.0 Flash Image（經典相容）' }
+    { id: 'gemini-3.1-flash-image', label: '⚡ Gemini 3.1 Flash Image（推薦・新一代高速高清）' },
+    { id: 'gemini-3-pro-image', label: '👑 Gemini 3 Pro Image（旗艦精細）' },
+    { id: 'gemini-3.1-flash-lite-image', label: '💨 Gemini 3.1 Flash Lite Image（極速慳額度）' },
+    { id: 'gemini-2.5-flash-image', label: '🧩 Gemini 2.5 Flash Image（穩定經典相容）' }
   ];
+
+  const LEGACY_AI_MODEL_MAP = {
+    'gemini-2.0-flash-exp-image-generation': 'gemini-2.5-flash-image',
+    'gemini-2.5-flash-image-preview': 'gemini-2.5-flash-image',
+    'gemini-3-pro-image-preview': 'gemini-3-pro-image',
+    'gemini-3.1-flash-image-preview': 'gemini-3.1-flash-image',
+    'gemini-3.1-flash-lite-image-preview': 'gemini-3.1-flash-lite-image'
+  };
+
+  function normalizeAiModelId(rawId) {
+    const cleaned = String(rawId || '').trim();
+    const mapped = LEGACY_AI_MODEL_MAP[cleaned] || cleaned;
+    if (AI_MODELS.some(m => m.id === mapped)) return mapped;
+    return AI_MODELS[0].id;
+  }
+
+  const INITIAL_AI_MODEL = (() => {
+    try {
+      const rawStored = localStorage.getItem('pc_gemini_model');
+      const norm = normalizeAiModelId(rawStored);
+      if (rawStored && rawStored !== norm) {
+        localStorage.setItem('pc_gemini_model', norm);
+      }
+      return norm;
+    } catch (_) {
+      return AI_MODELS[0].id;
+    }
+  })();
 
   Object.assign(PCApp, {
     tradeCfg: { seekMode: 'missing', cols: 6, note: '香港面交 / 郵寄交換歡迎 DM ✨' },
@@ -2690,7 +3344,7 @@ Object.assign(PCApp, {
       slotIdx: -1,
       side: 'front',
       preset: 'standard',
-      model: localStorage.getItem('pc_gemini_model') || 'gemini-2.5-flash-image',
+      model: INITIAL_AI_MODEL,
       beforeDataUrl: '',
       beforeCanvas: null,
       rawAiImg: null,
@@ -2816,12 +3470,13 @@ Object.assign(PCApp, {
                 <span class="text-[10px] underline">展開</span>
               </summary>
               <div class="pt-2.5 space-y-2">
-                <select id="pcAiModelSelect" onchange="PCApp.aiState.model=this.value;localStorage.setItem('pc_gemini_model',this.value);" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white font-black text-[11px]">
-                  ${AI_MODELS.map(m => `<option value="${m.id}">${m.label}</option>`).join('')}
+                <select id="pcAiModelSelect" onchange="PCApp.setAiModel(this.value)" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white font-black text-[11px]">
+                  ${AI_MODELS.map(m => `<option value="${m.id}" ${m.id === this.aiState.model ? 'selected' : ''}>${m.label}</option>`).join('')}
                 </select>
                 <div class="flex gap-1.5">
-                  <input id="pcAiKeyInput" type="password" placeholder="貼上 AIza 開頭的 Gemini API Key" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-cheki-dark bg-white text-xs font-bold">
+                  <input id="pcAiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="貼上 Gemini API Key（AIza 開頭）" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-cheki-dark bg-white text-xs font-bold">
                   <button type="button" onclick="PCApp.saveAiKeyFromUI()" class="px-3 py-1.5 rounded-lg bg-amber-300 border border-cheki-dark font-black text-xs shrink-0">儲存</button>
+                  <button type="button" onclick="PCApp.clearAiKeyFromUI()" title="清除已儲存嘅 API Key" class="px-2.5 py-1.5 rounded-lg bg-zinc-100 border border-cheki-dark font-black text-xs shrink-0">🗑️</button>
                 </div>
                 <button type="button" id="pcAiRunBtn" onclick="PCApp.runGeminiPhotocardHD()" class="w-full py-2.5 rounded-xl bg-zinc-900 text-white font-black text-xs active:scale-95">⚡ 用 API Key 站內生成</button>
               </div>
@@ -2928,6 +3583,7 @@ Object.assign(PCApp, {
               </div>
             </div>
             <div class="space-y-2">
+              <button type="button" id="pcCleanCacheBtn" onclick="PCApp.cleanRedundantCaches()" class="hidden w-full py-2 px-3 rounded-2xl bg-emerald-100 border-2 border-cheki-dark text-emerald-950 font-black text-[11px] active:scale-95 transition"></button>
               <button type="button" onclick="PCApp.syncPhotocardsToDrive()" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-sky-400 to-blue-500 text-white neo-btn font-black text-xs">☁️ 增量同步小卡圖鑑至 Google Drive</button>
               <button type="button" onclick="PCApp.restorePhotocardsFromDrive()" class="w-full py-2.5 rounded-2xl bg-emerald-300 text-zinc-950 neo-btn font-black text-xs">⬇️ 從 Google Drive 增量還原小卡圖鑑</button>
               <div class="rounded-2xl border-2 border-zinc-200 bg-white p-2.5 space-y-1.5 text-[11px] font-bold text-zinc-700">
@@ -2958,25 +3614,53 @@ Object.assign(PCApp, {
     // ------------------------------------------------------------------------
     // 1. Gemini AI 高清化（標準化原圖比例 ＋ 方向梯度自動對齊五官 ＋ 羽化補底）
     // ------------------------------------------------------------------------
+    isValidGeminiKeyFormat(val) {
+      const v = String(val || '').trim();
+      return Boolean(v && !/\s/.test(v) && v.length >= 20 && (v.startsWith('AIza') || v.startsWith('AQ.')));
+    },
+
     getStoredGeminiKey() {
       for (const k of ['pc_gemini_api_key', 'cheki_gemini_api_key', 'gemini_api_key', 'geminiApiKey']) {
-        const v = (localStorage.getItem(k) || '').trim();
-        if (v.startsWith('AIza')) return v;
+        try {
+          const v = (localStorage.getItem(k) || '').trim();
+          if (this.isValidGeminiKeyFormat(v)) return v;
+        } catch (_) {}
       }
-      try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const v = (localStorage.getItem(localStorage.key(i)) || '').trim();
-          if (/^AIza[0-9A-Za-z\-_]{30,}$/.test(v)) return v;
-        }
-      } catch (_) {}
       return '';
     },
 
     saveAiKeyFromUI() {
       const val = (document.getElementById('pcAiKeyInput')?.value || '').trim();
-      if (!val.startsWith('AIza')) return alert('請輸入有效的 Gemini API Key（AIza 開頭）！');
-      localStorage.setItem('pc_gemini_api_key', val);
+      if (!this.isValidGeminiKeyFormat(val)) return alert('請輸入有效的 Gemini API Key（AIza 開頭且不可含空格）！');
+      try { localStorage.setItem('pc_gemini_api_key', val); } catch (_) {}
       if (typeof window.showChekiToast === 'function') window.showChekiToast('🔑 已儲存 Gemini API Key！');
+    },
+
+    clearAiKeyFromUI() {
+      try { localStorage.removeItem('pc_gemini_api_key'); } catch (_) {}
+      const kInp = document.getElementById('pcAiKeyInput');
+      if (kInp) kInp.value = '';
+      if (typeof window.showChekiToast === 'function') window.showChekiToast('🗑️ 已清除本機儲存的 Gemini API Key');
+    },
+
+    setAiModel(modelId) {
+      const norm = normalizeAiModelId(modelId);
+      this.aiState.model = norm;
+      try { localStorage.setItem('pc_gemini_model', norm); } catch (_) {}
+      const sel = document.getElementById('pcAiModelSelect');
+      if (sel && sel.value !== norm) sel.value = norm;
+    },
+
+    syncAiSelectorsUI() {
+      const norm = normalizeAiModelId(this.aiState.model);
+      if (norm !== this.aiState.model) {
+        this.aiState.model = norm;
+        try { localStorage.setItem('pc_gemini_model', norm); } catch (_) {}
+      }
+      const mSel = document.getElementById('pcAiModelSelect');
+      if (mSel) mSel.value = norm;
+      const pSel = document.getElementById('pcAiPresetSelect');
+      if (pSel && AI_PRESETS[this.aiState.preset]) pSel.value = this.aiState.preset;
     },
 
     // 將修圖前原圖統一標準化為系列精確比例矩形，確保「傳送圖 / 對比左圖 / 對齊基準」100% 一致
@@ -3021,6 +3705,7 @@ Object.assign(PCApp, {
       }
       document.getElementById('pcAiSideBar')?.classList.toggle('hidden', !slot.realBackImg);
 
+      this.syncAiSelectorsUI();
       const kInp = document.getElementById('pcAiKeyInput');
       if (kInp) kInp.value = this.getStoredGeminiKey();
       const adv = document.getElementById('pcAiApiAdvancedDetails');
@@ -3344,14 +4029,60 @@ Object.assign(PCApp, {
       if (line) line.style.left = `${p}%`;
     },
 
-    async copyTextReliable(text) {
-      try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; } } catch (_) {}
+    copyTextSync(text) {
+      if (typeof window.copyTextWithoutConsumingShareGesture === 'function') {
+        return window.copyTextWithoutConsumingShareGesture(text);
+      }
       try {
         const ta = document.createElement('textarea');
-        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
-        return true;
+        ta.value = text;
+        ta.readOnly = true;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;font-size:16px;';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return Boolean(ok);
       } catch (_) { return false; }
+    },
+
+    dataUrlToShareFileSync(dataUrl, baseName = 'Photocard') {
+      if (typeof window.dataUrlToFileSync === 'function') {
+        return window.dataUrlToFileSync(dataUrl, baseName);
+      }
+      if (!dataUrl || typeof dataUrl !== 'string') return null;
+      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl);
+      if (!match) return null;
+      try {
+        let mime = match[1].toLowerCase();
+        let ext = 'jpg';
+        if (mime === 'image/png') ext = 'png';
+        else if (mime === 'image/webp') ext = 'webp';
+        else mime = 'image/jpeg';
+        const bin = atob(match[2]);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const blob = new Blob([bytes], { type: mime });
+        const cleanBase = String(baseName || 'Photocard').replace(/\.(jpg|jpeg|png|webp)$/i, '');
+        const fileName = `${cleanBase}.${ext}`;
+        const file = new File([bytes], fileName, { type: mime });
+        return { blob, file, mime, ext, fileName };
+      } catch (_) { return null; }
+    },
+
+    safeCanShare(payload) {
+      try {
+        return typeof navigator.canShare === 'function' && navigator.canShare(payload);
+      } catch (_) {
+        return false;
+      }
+    },
+
+    async copyTextReliable(text) {
+      try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; } } catch (_) {}
+      return this.copyTextSync(text);
     },
 
     async prepareCleanJpegFile(dataUrl, baseName) {
@@ -3372,26 +4103,46 @@ Object.assign(PCApp, {
       if (!s || !this.aiState.beforeDataUrl) return alert('找不到可傳送的小卡圖片！');
 
       const preset = AI_PRESETS[this.aiState.preset] || AI_PRESETS.standard;
-      await this.copyTextReliable(preset.appPrompt);
       const baseName = `${this.safeFileName(s.title)}_${String(slot?.idx || 0).padStart(3, '0')}`;
 
-      try {
-        const { blob, file } = await this.prepareCleanJpegFile(this.aiState.beforeDataUrl, baseName);
-        if (navigator.share && navigator.canShare) {
-          if (navigator.canShare({ files: [file], text: preset.appPrompt })) {
-            await navigator.share({ files: [file], text: preset.appPrompt, title: 'Gemini 小卡超高清化' });
-            return;
+      // iOS Safari 嚴格要求在點擊當下「零 await」內同步觸發 navigator.share()，否則 user activation 會即時失效！
+      const copiedSync = this.copyTextSync(preset.appPrompt);
+      const syncParsed = this.dataUrlToShareFileSync(this.aiState.beforeDataUrl, baseName);
+
+      if (syncParsed && typeof navigator.share === 'function') {
+        const canWithText = this.safeCanShare({ files: [syncParsed.file], text: preset.appPrompt });
+        const canFileOnly = !canWithText && (typeof navigator.canShare !== 'function' || this.safeCanShare({ files: [syncParsed.file] }));
+        if (canWithText || canFileOnly) {
+          if (typeof window.showChekiToast === 'function') {
+            window.showChekiToast('📋 指令已複製！請點選 Gemini 並貼上指令 ✨', 4200);
           }
-          if (navigator.canShare({ files: [file] })) {
-            if (typeof window.showChekiToast === 'function') window.showChekiToast('📋 指令已複製！請點選 Gemini 並貼上指令', 3800);
-            await navigator.share({ files: [file] });
+          try {
+            await navigator.share(
+              canWithText
+                ? { files: [syncParsed.file], text: preset.appPrompt, title: 'Gemini 小卡超高清化' }
+                : { files: [syncParsed.file], title: 'Gemini 小卡超高清化' }
+            );
+            if (!copiedSync && navigator.clipboard?.writeText) {
+              navigator.clipboard.writeText(preset.appPrompt).catch(() => {});
+            }
             return;
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            console.warn('[ChekiPocket] sendCardToGeminiApp share failed:', err);
           }
         }
-        this.triggerBlobDownload(blob, `${baseName}_for_Gemini.jpg`);
-        if (typeof window.showChekiToast === 'function') window.showChekiToast('📋 已複製保真指令並下載原圖！打開 Gemini App 上傳貼上即可', 4200);
+      }
+
+      // 桌面版或不支援檔案分享時，改為複製指令＋直接下載原圖
+      try {
+        if (!copiedSync) await this.copyTextReliable(preset.appPrompt);
+        const res = syncParsed || await this.prepareCleanJpegFile(this.aiState.beforeDataUrl, baseName);
+        this.triggerBlobDownload(res.blob, `${baseName}_for_Gemini.${syncParsed?.ext || 'jpg'}`);
+        if (typeof window.showChekiToast === 'function') {
+          window.showChekiToast('📋 已複製保真指令並下載原圖！打開 Gemini App 上傳貼上即可', 4200);
+        }
       } catch (err) {
-        if (err?.name !== 'AbortError') alert('請改按下方「📋 複製指令＋存圖」手動上傳至 Gemini App！');
+        alert('請改按下方「📋 複製指令＋存圖」手動上傳至 Gemini App！');
       }
     },
 
@@ -3468,6 +4219,51 @@ Object.assign(PCApp, {
       }
     },
 
+    classifyGeminiApiError(status, errJson, errMsg = '') {
+      const details = Array.isArray(errJson?.error?.details) ? errJson.error.details : [];
+      const reason = String(details.find(d => d && typeof d.reason === 'string')?.reason || '').toUpperCase();
+      const msg = String(errJson?.error?.message || errMsg || '').trim();
+      const lower = msg.toLowerCase();
+
+      if (
+        status === 401 ||
+        reason === 'API_KEY_INVALID' ||
+        lower.includes('api key not valid') ||
+        lower.includes('invalid api key') ||
+        lower.includes('access_token_type_unsupported')
+      ) {
+        return { fatal: true, retryable: false, hint: 'API Key 無效或格式不正確，請重新檢查 Google AI Studio 金鑰。' };
+      }
+
+      if (
+        status === 403 &&
+        (reason === 'SERVICE_DISABLED' ||
+         reason === 'API_KEY_SERVICE_BLOCKED' ||
+         lower.includes('has not been used') ||
+         lower.includes('service is disabled') ||
+         lower.includes('api_key_service_blocked'))
+      ) {
+        return { fatal: true, retryable: false, hint: '此金鑰所屬專案尚未啟用 Generative Language API，或受金鑰限制阻擋。' };
+      }
+
+      if (status === 404 || lower.includes('not found') || lower.includes('not supported')) {
+        return { fatal: false, retryable: true, hint: '此帳戶／區域暫未開放該模型' };
+      }
+      if (status === 403) {
+        return { fatal: false, retryable: true, hint: '該模型權限或計費分層受限 (403)' };
+      }
+      if (status === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+        return { fatal: false, retryable: true, hint: '該模型配額已滿或免費額度為 0 (429)' };
+      }
+      if (status >= 500 && status < 600) {
+        return { fatal: false, retryable: true, hint: `Google 伺服器暫時繁忙 (${status})` };
+      }
+      if (status === 0) {
+        return { fatal: false, retryable: true, hint: msg || '網絡連線逾時或失敗' };
+      }
+      return { fatal: true, retryable: false, hint: msg || `HTTP ${status}` };
+    },
+
     async runGeminiPhotocardHD() {
       if (this.aiState.busy) return;
       const s = this.getActiveSeries();
@@ -3475,15 +4271,21 @@ Object.assign(PCApp, {
 
       const apiKey = (document.getElementById('pcAiKeyInput')?.value || '').trim() || this.getStoredGeminiKey();
       if (!apiKey) return alert('請先貼上 AIza 開頭的 Gemini API Key，或直接使用上方「手機 Gemini App 直連」！');
-      localStorage.setItem('pc_gemini_api_key', apiKey);
+      if (!this.isValidGeminiKeyFormat(apiKey)) {
+        return alert('請輸入有效的 Gemini API Key（AIza 開頭且不含空格），或改用上方「手機 Gemini App 直連」！');
+      }
+      try { localStorage.setItem('pc_gemini_api_key', apiKey); } catch (_) {}
 
       const overlay = document.getElementById('pcAiLoadingOverlay');
       const msgEl = document.getElementById('pcAiLoadingMsg');
       this.aiState.busy = true;
       if (overlay) overlay.classList.remove('hidden');
 
+      const redactKey = (txt) => String(txt || '').split(apiKey).join('[REDACTED]');
+
       try {
         const im = await this.loadImgAsync(this.aiState.beforeDataUrl);
+        if (!im) throw new Error('無法讀取原始小卡圖片');
         const scale = Math.min(1, 1280 / Math.max(im.width, im.height));
         const c = document.createElement('canvas');
         c.width = Math.round(im.width * scale); c.height = Math.round(im.height * scale);
@@ -3493,34 +4295,83 @@ Object.assign(PCApp, {
         const b64 = c.toDataURL('image/jpeg', 0.93).split(',')[1];
 
         const preset = AI_PRESETS[this.aiState.preset] || AI_PRESETS.standard;
-        const tryModels = [this.aiState.model, ...AI_MODELS.map(m => m.id).filter(id => id !== this.aiState.model)];
-        let rawOut = '', lastErr = null;
+        const primaryModel = normalizeAiModelId(this.aiState.model);
+        this.aiState.model = primaryModel;
+        this.syncAiSelectorsUI?.();
 
-        for (const mId of tryModels) {
-          if (msgEl) msgEl.textContent = `✨ Gemini (${mId}) 重繪中...`;
+        const tryModels = [primaryModel, ...AI_MODELS.map(m => m.id).filter(id => id !== primaryModel)];
+        let rawOut = '', usedModel = '';
+        const attempts = [];
+
+        for (let idx = 0; idx < tryModels.length; idx++) {
+          const mId = tryModels[idx];
+          if (msgEl) {
+            msgEl.textContent = idx === 0
+              ? `✨ Gemini (${mId}) 重繪中...`
+              : `🔄 正自動切換備用模型 (${mId}) 重繪中...`;
+          }
           try {
-            const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mId)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ parts: [{ text: preset.apiPrompt }, { inline_data: { mime_type: 'image/jpeg', data: b64 } }] }],
-                generationConfig: { responseModalities: ['IMAGE', 'TEXT'] }
-              })
-            });
+            const resp = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mId)}:generateContent`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-goog-api-key': apiKey
+                },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: preset.apiPrompt }, { inline_data: { mime_type: 'image/jpeg', data: b64 } }] }],
+                  generationConfig: { responseModalities: ['IMAGE', 'TEXT'] }
+                })
+              }
+            );
             const json = await resp.json().catch(() => ({}));
-            if (!resp.ok) { const e = new Error(json?.error?.message || `HTTP ${resp.status}`); e.status = resp.status; throw e; }
+            if (!resp.ok) {
+              const cls = this.classifyGeminiApiError(resp.status, json, `HTTP ${resp.status}`);
+              attempts.push({ model: mId, status: resp.status, hint: redactKey(cls.hint) });
+              if (cls.fatal) {
+                throw new Error(redactKey(cls.hint));
+              }
+              continue;
+            }
             const inl = (json?.candidates?.[0]?.content?.parts || []).map(p => p.inlineData || p.inline_data).find(x => x?.data);
-            if (inl) { rawOut = `data:${inl.mimeType || inl.mime_type || 'image/png'};base64,${inl.data}`; break; }
+            if (inl) {
+              rawOut = `data:${inl.mimeType || inl.mime_type || 'image/png'};base64,${inl.data}`;
+              usedModel = mId;
+              break;
+            }
+            const blockReason = json?.promptFeedback?.blockReason || json?.candidates?.[0]?.finishReason || '';
+            attempts.push({
+              model: mId,
+              status: 200,
+              hint: blockReason ? `模型僅回傳文字／原因：${blockReason}` : '模型未回傳影像'
+            });
           } catch (err) {
-            lastErr = err;
-            if (err.status !== 404 && !String(err.message || '').toLowerCase().includes('not found')) throw err;
+            if (err && err._isFatalApiErr) throw err;
+            if (!attempts.some(a => a.model === mId)) {
+              const netCls = this.classifyGeminiApiError(0, null, redactKey(err?.message || '網絡請求失敗'));
+              attempts.push({ model: mId, status: 0, hint: netCls.hint });
+              continue;
+            }
+            throw err;
           }
         }
-        if (!rawOut) throw lastErr || new Error('模型未回傳影像');
+
+        if (!rawOut) {
+          const summary = attempts.map(a => `• ${a.model}: ${a.hint}`).join('\n');
+          throw new Error(
+            (summary ? `已嘗試所有可用圖像模型仍未能生成：\n${summary}` : '模型未回傳影像') +
+            '\n\n💡 建議：可直接改用上方零 API 費用嘅「📱 手機 Gemini App 直連」匯入高清圖！'
+          );
+        }
+
         if (msgEl) msgEl.textContent = '🎯 正在自動對齊五官座標...';
         await this.loadAndAutoAlignAiSource(rawOut, s);
+        if (usedModel && usedModel !== primaryModel && typeof window.showChekiToast === 'function') {
+          window.showChekiToast(`✨ 主選模型暫時受限，已自動改用 ${usedModel} 完成超高清重繪！`, 3800);
+        }
       } catch (err) {
-        alert('❌ AI 高清化失敗：\n' + (err.message || err));
+        alert('❌ AI 高清化失敗：\n' + redactKey(err?.message || err));
       } finally {
         this.aiState.busy = false;
         if (overlay) overlay.classList.add('hidden');
@@ -3532,26 +4383,27 @@ Object.assign(PCApp, {
       const slot = s?.slots.find(x => x.idx === this.aiState.slotIdx);
       if (!s || !slot || !this.aiState.rawAiImg) return;
 
-      const { rectCv, cardCv, rPx } = this.buildFinalAlignedAiCanvases(s, slot, this.aiState.side);
+      const { rectCv } = this.buildFinalAlignedAiCanvases(s, slot, this.aiState.side);
       const rectUrl = rectCv.toDataURL('image/jpeg', 0.90);
-      let cardUrl = cardCv.toDataURL('image/webp', 0.92);
-      if (!cardUrl.startsWith('data:image/webp')) {
-        cardUrl = rPx > 0.5 ? cardCv.toDataURL('image/png') : cardCv.toDataURL('image/jpeg', 0.92);
-      }
 
       if (this.aiState.side === 'back') {
         if (!slot.preAiBackImg && slot.realBackImg) slot.preAiBackImg = slot.realBackImg;
-        slot.realBackImg = cardUrl;
-        slot.rawRectBackImg = rectUrl;
+        slot.realBackImg = rectUrl;
+        delete slot.rawRectBackImg;
         this.state.autoFlipSlotOnce = slot.idx;
       } else {
         if (!slot.preAiRealImg && slot.realImg) slot.preAiRealImg = slot.realImg;
-        slot.realImg = cardUrl;
-        slot.rawRectImg = rectUrl;
+        slot.realImg = rectUrl;
+        delete slot.rawRectImg;
         slot.isAiHD = true;
         if ((slot.qty || 0) === 0) { slot.qty = 1; slot.wish = false; this.state.justUnlockedIdx = slot.idx; }
       }
-      await this.saveSeries(s);
+      const savedOk = await this.saveSeries(s);
+      if (!savedOk) {
+        await this.loadSeriesList();
+        this.renderDex();
+        return;
+      }
       document.getElementById('pcAiRemasterModal')?.classList.add('hidden');
       this.onSlotClick(slot.idx);
       this.renderDex();
@@ -3578,11 +4430,15 @@ Object.assign(PCApp, {
       if (!s || !slot) return;
       const src = side === 'back' ? (slot.realBackImg || s.backImage) : (slot.realImg || slot.sampleImg);
       if (!src) return alert('此面尚未有圖片可下載！');
-      const blob = await this.dataUrlToPngBlob(src);
+      const radPct = side === 'back'
+        ? (typeof slot.backRadiusPct === 'number' ? slot.backRadiusPct : (typeof s.backRadiusPct === 'number' ? s.backRadiusPct : 6))
+        : (typeof slot.radiusPct === 'number' ? slot.radiusPct : 6);
+      const blob = await this.dataUrlToPngBlob(src, radPct);
       if (!blob) return;
       const num = String(slot.idx).padStart(3, '0');
+      const vName = this.safeFileName(slot.variant || 'var');
       const suffix = side === 'back' ? 'back' : (slot.realImg ? 'real' : 'sample');
-      this.triggerBlobDownload(blob, `${this.safeFileName(s.title)}_#${num}_${this.safeFileName(slot.member)}_${slot.variant}_${suffix}.png`);
+      this.triggerBlobDownload(blob, `${this.safeFileName(s.title)}_#${num}_${this.safeFileName(slot.member)}_${vName}_${suffix}.png`);
       if (typeof window.showChekiToast === 'function') window.showChekiToast(`⬇️ 已下載 #${num} 高清圖！`);
     },
 
@@ -3634,7 +4490,7 @@ Object.assign(PCApp, {
         drawCard(frontImg, (W - cardW) / 2, 128, slot.realImg ? '✨ 實物高清真卡' : 'PREVIEW', slot.radiusPct);
       }
       ctx.fillStyle = '#A1A1AA'; ctx.font = '700 16px sans-serif';
-      ctx.fillText(`ChekiPocket Photocard Dex · ${new Date().toISOString().slice(0, 10)}`, W / 2, H - 22);
+      ctx.fillText(`ChekiPocket Photocard Dex · ${this.localDateStr()}`, W / 2, H - 22);
 
       cv.toBlob((blob) => {
         if (!blob) return;
@@ -3695,6 +4551,7 @@ Object.assign(PCApp, {
       ctx.fillStyle = '#6366F1'; ctx.font = '900 21px "Zen Maru Gothic", sans-serif';
       ctx.fillText(`✨ 已收集 ${owned}/${s.slots.length} (${pct}%)  ·  📸 高清真卡 ${realCnt} 張`, pad + 24, 102);
 
+      let dimCanvas = null, dimCtx = null;
       const imgs = await Promise.all(s.slots.map(sl => this.loadImgAsync(sl.realImg || sl.sampleImg)));
       s.slots.forEach((sl, i) => {
         const r = Math.floor(i / cols), c = i % cols;
@@ -3703,9 +4560,24 @@ Object.assign(PCApp, {
 
         ctx.save(); this.pcRoundRectPath(ctx, x, y, cardW, cardH, rad); ctx.clip();
         if (imgs[i]) {
-          if (!unlocked && this.posterCfg.dimMissing) ctx.filter = 'grayscale(100%) brightness(58%) contrast(82%)';
-          ctx.drawImage(imgs[i], x, y, cardW, cardH);
-          ctx.filter = 'none';
+          if (!unlocked && this.posterCfg.dimMissing) {
+            if (!dimCanvas) {
+              dimCanvas = document.createElement('canvas');
+              dimCanvas.width = cardW;
+              dimCanvas.height = cardH;
+              dimCtx = dimCanvas.getContext('2d', { willReadFrequently: true });
+            }
+            dimCtx.clearRect(0, 0, cardW, cardH);
+            dimCtx.drawImage(imgs[i], 0, 0, cardW, cardH);
+            const ok = this.applyCanvasPixelFilter(dimCtx, 0, 0, cardW, cardH, { grayscale: true, bright: 58, contrast: 82 });
+            ctx.drawImage(dimCanvas, x, y, cardW, cardH);
+            if (!ok) {
+              ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
+              ctx.fillRect(x, y, cardW, cardH);
+            }
+          } else {
+            ctx.drawImage(imgs[i], x, y, cardW, cardH);
+          }
         } else { ctx.fillStyle = '#E4E4E7'; ctx.fillRect(x, y, cardW, cardH); }
 
         ctx.fillStyle = 'rgba(24,24,27,0.78)'; ctx.fillRect(x, y, Math.max(48, Math.round(cardW * 0.34)), 25);
@@ -3721,22 +4593,27 @@ Object.assign(PCApp, {
 
       const nick = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.nickname) ? userOshiProfile.nickname : 'ChekiPocket Photocard Dex';
       ctx.fillStyle = '#52525B'; ctx.font = '900 20px "Zen Maru Gothic", sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(`✨ ${nick} 收藏圖鑑 · ${new Date().toISOString().slice(0, 10)} ✨`, W / 2, H - 28);
+      ctx.fillText(`✨ ${nick} 收藏圖鑑 · ${this.localDateStr()} ✨`, W / 2, H - 28);
       ctx.textAlign = 'left';
     },
 
     exportShowcasePoster(shareMode = false) {
       const s = this.getActiveSeries(), cv = document.getElementById('pcShowcasePosterCanvas');
       if (!s || !cv) return;
-      cv.toBlob(async (blob) => {
-        if (!blob) return;
-        const fname = `${this.safeFileName(s.title)}_圖鑑收藏海報_${new Date().toISOString().slice(0, 10)}.png`;
-        if (shareMode && navigator.canShare) {
-          try {
-            const f = new File([blob], fname, { type: 'image/png' });
-            if (navigator.canShare({ files: [f] })) return await navigator.share({ title: `${s.title} 收藏圖鑑`, files: [f] });
-          } catch (_) {}
+      const fname = `${this.safeFileName(s.title)}_圖鑑收藏海報_${this.localDateStr()}.png`;
+      if (shareMode && typeof navigator.share === 'function') {
+        const parsed = this.dataUrlToShareFileSync(cv.toDataURL('image/png'), fname.replace(/\.png$/i, ''));
+        if (parsed && this.safeCanShare({ files: [parsed.file] })) {
+          navigator.share({ title: `${s.title} 收藏圖鑑`, files: [parsed.file] }).catch((err) => {
+            if (err && err.name === 'AbortError') return;
+            this.triggerBlobDownload(parsed.blob, fname);
+            if (typeof window.showChekiToast === 'function') window.showChekiToast('🏆 圖鑑收藏海報已下載！');
+          });
+          return;
         }
+      }
+      cv.toBlob((blob) => {
+        if (!blob) return;
         this.triggerBlobDownload(blob, fname);
         if (typeof window.showChekiToast === 'function') window.showChekiToast('🏆 圖鑑收藏海報已下載！');
       }, 'image/png');
@@ -3753,18 +4630,21 @@ Object.assign(PCApp, {
         const entries = [];
         for (const sl of s.slots) {
           const src = includeSamples ? (sl.realImg || sl.sampleImg) : sl.realImg;
-          const num = String(sl.idx).padStart(3, '0'), mName = this.safeFileName(sl.member);
+          const num = String(sl.idx).padStart(3, '0'), mName = this.safeFileName(sl.member), vName = this.safeFileName(sl.variant || 'var');
           if (src) {
-            const b = await this.dataUrlToPngBlob(src);
-            if (b) entries.push({ name: `${num}_${mName}_${sl.variant}_${sl.realImg ? 'real' : 'sample'}.png`, bytes: new Uint8Array(await b.arrayBuffer()) });
+            const frontRad = typeof sl.radiusPct === 'number' ? sl.radiusPct : 6;
+            const b = await this.dataUrlToPngBlob(src, frontRad);
+            if (b) entries.push({ name: `${num}_${mName}_${vName}_${sl.realImg ? 'real' : 'sample'}.png`, bytes: new Uint8Array(await b.arrayBuffer()) });
           }
           if (sl.realBackImg) {
-            const bb = await this.dataUrlToPngBlob(sl.realBackImg);
-            if (bb) entries.push({ name: `${num}_${mName}_${sl.variant}_back.png`, bytes: new Uint8Array(await bb.arrayBuffer()) });
+            const backRad = typeof sl.backRadiusPct === 'number' ? sl.backRadiusPct : (typeof s.backRadiusPct === 'number' ? s.backRadiusPct : 6);
+            const bb = await this.dataUrlToPngBlob(sl.realBackImg, backRad);
+            if (bb) entries.push({ name: `${num}_${mName}_${vName}_back.png`, bytes: new Uint8Array(await bb.arrayBuffer()) });
           }
         }
         if (includeSamples && s.backImage) {
-          const sb = await this.dataUrlToPngBlob(s.backImage);
+          const sbRad = typeof s.backRadiusPct === 'number' ? s.backRadiusPct : 6;
+          const sb = await this.dataUrlToPngBlob(s.backImage, sbRad);
           if (sb) entries.push({ name: '000_共用卡背.png', bytes: new Uint8Array(await sb.arrayBuffer()) });
         }
         if (entries.length === 0) return alert(includeSamples ? '尚未有任何圖片可打包！' : '尚未掃描任何高清實物真卡！');
@@ -3877,22 +4757,27 @@ Object.assign(PCApp, {
 
       const nick = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.nickname) ? userOshiProfile.nickname : 'ChekiPocket Photocard Dex';
       ctx.fillStyle = '#52525B'; ctx.font = '900 20px "Zen Maru Gothic", sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(`✨ ${nick}  ·  ${new Date().toISOString().slice(0, 10)} ✨`, W / 2, H - 30);
+      ctx.fillText(`✨ ${nick}  ·  ${this.localDateStr()} ✨`, W / 2, H - 30);
       ctx.textAlign = 'left';
     },
 
     exportTradeSheet(shareMode = false) {
       const s = this.getActiveSeries(), cv = document.getElementById('pcTradeCanvas');
       if (!s || !cv) return;
-      cv.toBlob(async (blob) => {
-        if (!blob) return;
-        const fname = `${this.safeFileName(s.title)}_換卡一覽_${new Date().toISOString().slice(0, 10)}.png`;
-        if (shareMode && navigator.canShare) {
-          try {
-            const f = new File([blob], fname, { type: 'image/png' });
-            if (navigator.canShare({ files: [f] })) return await navigator.share({ title: `${s.title} 換卡一覽`, files: [f] });
-          } catch (_) {}
+      const fname = `${this.safeFileName(s.title)}_換卡一覽_${this.localDateStr()}.png`;
+      if (shareMode && typeof navigator.share === 'function') {
+        const parsed = this.dataUrlToShareFileSync(cv.toDataURL('image/png'), fname.replace(/\.png$/i, ''));
+        if (parsed && this.safeCanShare({ files: [parsed.file] })) {
+          navigator.share({ title: `${s.title} 換卡一覽`, files: [parsed.file] }).catch((err) => {
+            if (err && err.name === 'AbortError') return;
+            this.triggerBlobDownload(parsed.blob, fname);
+            if (typeof window.showChekiToast === 'function') window.showChekiToast('🔁 【譲/求】換卡圖已下載！');
+          });
+          return;
         }
+      }
+      cv.toBlob((blob) => {
+        if (!blob) return;
         this.triggerBlobDownload(blob, fname);
         if (typeof window.showChekiToast === 'function') window.showChekiToast('🔁 【譲/求】換卡圖已下載！');
       }, 'image/png');
@@ -3943,6 +4828,140 @@ Object.assign(PCApp, {
       }
     },
 
+    async dataUrlToCompactJpeg(dataUrl, quality = 0.90) {
+      if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return dataUrl;
+      if (dataUrl.startsWith('data:image/jpeg')) return dataUrl;
+      const im = await this.loadImgAsync(dataUrl);
+      if (!im) return dataUrl;
+      const c = document.createElement('canvas');
+      c.width = im.width;
+      c.height = im.height;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#18181B';
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(im, 0, 0);
+      return c.toDataURL('image/jpeg', quality);
+    },
+
+    getRedundantCacheStats() {
+      const list = Array.isArray(this.state?.seriesList) ? this.state.seriesList : [];
+      let bytes = 0;
+      let count = 0;
+      const addStr = (str, ratio = 0.75) => {
+        if (typeof str === 'string' && str.length > 0) bytes += str.length * ratio;
+      };
+      for (const s of list) {
+        if (!s) continue;
+        let seriesDirty = false;
+        if (s.backScanSrcImg) { addStr(s.backScanSrcImg); seriesDirty = true; }
+        if (s.backRawRectImg) { addStr(s.backRawRectImg); seriesDirty = true; }
+        if (typeof s.backImage === 'string' && s.backImage.startsWith('data:image/png')) {
+          addStr(s.backImage, 0.56); // ~75% of base64 raw bytes (~0.75 * 0.75)
+          seriesDirty = true;
+        }
+        if (seriesDirty) count++;
+        const slots = Array.isArray(s.slots) ? s.slots : [];
+        for (const sl of slots) {
+          if (!sl) continue;
+          let slotDirty = false;
+          if (sl.scanSrcImg) { addStr(sl.scanSrcImg); slotDirty = true; }
+          if (sl.scanSrcBackImg) { addStr(sl.scanSrcBackImg); slotDirty = true; }
+          if (sl.preAiRealImg) { addStr(sl.preAiRealImg); slotDirty = true; }
+          if (sl.preAiBackImg) { addStr(sl.preAiBackImg); slotDirty = true; }
+          if (sl.rawRectImg) { addStr(sl.rawRectImg); slotDirty = true; }
+          if (sl.rawRectBackImg) { addStr(sl.rawRectBackImg); slotDirty = true; }
+          if (typeof sl.realImg === 'string' && sl.realImg.startsWith('data:image/png')) {
+            addStr(sl.realImg, 0.56);
+            slotDirty = true;
+          }
+          if (typeof sl.realBackImg === 'string' && sl.realBackImg.startsWith('data:image/png')) {
+            addStr(sl.realBackImg, 0.56);
+            slotDirty = true;
+          }
+          if (slotDirty) count++;
+        }
+      }
+      return { bytes, count };
+    },
+
+    async cleanRedundantCaches(opts = {}) {
+      const stats = this.getRedundantCacheStats();
+      if (stats.count === 0) {
+        if (!opts.silentConfirm && typeof window.showChekiToast === 'function') {
+          window.showChekiToast('✨ 小卡圖鑑目前無可釋放嘅舊修圖暫存！');
+        }
+        return { cleanedSeries: 0, cleanedSlots: 0, bytes: 0 };
+      }
+      const mbStr = (stats.bytes / (1024 * 1024)).toFixed(1);
+      if (!opts.silentConfirm) {
+        if (!confirm(`確定清理 ${stats.count} 張小卡嘅無損重裁底圖／AI 舊底圖暫存（並壓縮舊版 PNG 圖檔，約釋放 ${mbStr} MB）嗎？\n\n✅ 請放心：你所有小卡最終顯示圖與高清匯出效果 100% 完整保留！`)) {
+          return { cleanedSeries: 0, cleanedSlots: 0, bytes: 0 };
+        }
+      }
+
+      const list = Array.isArray(this.state?.seriesList) ? this.state.seriesList : [];
+      let cleanedSeries = 0;
+      let cleanedSlots = 0;
+
+      for (const s of list) {
+        if (!s) continue;
+        let changed = false;
+        if (s.backScanSrcImg || s.backScanParams || s.backRawRectImg) {
+          delete s.backScanSrcImg;
+          delete s.backScanParams;
+          delete s.backRawRectImg;
+          changed = true;
+        }
+        if (typeof s.backImage === 'string' && s.backImage.startsWith('data:image/png')) {
+          s.backImage = await this.dataUrlToCompactJpeg(s.backImage, 0.90);
+          changed = true;
+        }
+        const slots = Array.isArray(s.slots) ? s.slots : [];
+        for (const sl of slots) {
+          if (!sl) continue;
+          let slChanged = false;
+          if (sl.scanSrcImg || sl.scanParams || sl.scanSyncedLen) {
+            delete sl.scanSrcImg;
+            delete sl.scanParams;
+            delete sl.scanSyncedLen;
+            slChanged = true;
+          }
+          if (sl.scanSrcBackImg || sl.scanBackParams || sl.scanBackSyncedLen) {
+            delete sl.scanSrcBackImg;
+            delete sl.scanBackParams;
+            delete sl.scanBackSyncedLen;
+            slChanged = true;
+          }
+          if (sl.preAiRealImg) { delete sl.preAiRealImg; slChanged = true; }
+          if (sl.preAiBackImg) { delete sl.preAiBackImg; slChanged = true; }
+          if (sl.rawRectImg) { delete sl.rawRectImg; slChanged = true; }
+          if (sl.rawRectBackImg) { delete sl.rawRectBackImg; slChanged = true; }
+          if (typeof sl.realImg === 'string' && sl.realImg.startsWith('data:image/png')) {
+            sl.realImg = await this.dataUrlToCompactJpeg(sl.realImg, 0.90);
+            slChanged = true;
+          }
+          if (typeof sl.realBackImg === 'string' && sl.realBackImg.startsWith('data:image/png')) {
+            sl.realBackImg = await this.dataUrlToCompactJpeg(sl.realBackImg, 0.90);
+            slChanged = true;
+          }
+          if (slChanged) { cleanedSlots++; changed = true; }
+        }
+        if (changed) {
+          await this.saveSeries(s, { strict: true });
+          cleanedSeries++;
+        }
+      }
+
+      if (!opts.silentConfirm) {
+        this.openPcBackupModal();
+        if (this.state.mode === 'pc' && document.getElementById('pcDexRoot')) this.renderDex();
+        if (typeof window.showChekiToast === 'function') {
+          window.showChekiToast(`🧹 已為 ${cleanedSeries} 套小卡（${cleanedSlots} 格）釋放約 ${mbStr} MB 暫存！`);
+        }
+      }
+      return { cleanedSeries, cleanedSlots, bytes: stats.bytes };
+    },
+
     openPcBackupModal() {
       this.setPcCloudProgressUI(false);
       const totalSeries = this.state.seriesList.length;
@@ -3953,6 +4972,17 @@ Object.assign(PCApp, {
       if (stEl) {
         stEl.textContent = `目前共 ${totalSeries} 套圖鑑（已點亮 ${totalOwned} 張 · 掃描真卡 ${totalReal} 張）` +
           (lastCloud ? ` · 上次雲端同步：${lastCloud.replace('T', ' ').slice(0, 16)}` : '');
+      }
+      const cleanBtn = document.getElementById('pcCleanCacheBtn');
+      if (cleanBtn) {
+        const cStats = this.getRedundantCacheStats();
+        if (cStats.count > 0 && cStats.bytes > 100000) {
+          const mb = (cStats.bytes / (1024 * 1024)).toFixed(1);
+          cleanBtn.classList.remove('hidden');
+          cleanBtn.textContent = `🧹 釋放無損重裁／AI 舊底圖暫存（約 ${mb} MB · ${cStats.count} 張）`;
+        } else {
+          cleanBtn.classList.add('hidden');
+        }
       }
       const authBtn = document.getElementById('pcBackupAuthBtn');
       if (authBtn) {
@@ -3983,7 +5013,7 @@ Object.assign(PCApp, {
       }
       chunks.push(']}');
       const blob = new Blob(chunks, { type: 'application/json;charset=utf-8' });
-      this.triggerBlobDownload(blob, `PhotocardDex_Backup_${list.length}series_${new Date().toISOString().slice(0, 10)}.json`);
+      this.triggerBlobDownload(blob, `PhotocardDex_Backup_${list.length}series_${this.localDateStr()}.json`);
       if (typeof window.showChekiToast === 'function') window.showChekiToast('📥 小卡圖鑑備份檔已下載！');
     },
 
@@ -4090,15 +5120,16 @@ Object.assign(PCApp, {
                   inSingleSeries = false;
                   seriesParts = [];
                   seriesCopyStart = -1;
+                  let sObj = null;
                   try {
-                    const sObj = JSON.parse(singleJson);
-                    if (sObj?.id && Array.isArray(sObj.slots)) {
-                      await this.saveSeries(sObj);
-                      count++;
-                      const pct = Math.min(95, Math.round((offset / file.size) * 90));
-                      this.setPcCloudProgressUI(true, `⏳ 已匯入 ${count} 套小卡圖鑑...`, pct);
-                    }
-                  } catch (_) {}
+                    sObj = JSON.parse(singleJson);
+                  } catch (_) { sObj = null; }
+                  if (sObj?.id && Array.isArray(sObj.slots)) {
+                    await this.saveSeries(sObj, { strict: true });
+                    count++;
+                    const pct = Math.min(95, Math.round((offset / file.size) * 90));
+                    this.setPcCloudProgressUI(true, `⏳ 已匯入 ${count} 套小卡圖鑑...`, pct);
+                  }
                 }
                 continue;
               }
@@ -4231,7 +5262,7 @@ Object.assign(PCApp, {
         }
         const sObj = await res.json();
         if (sObj?.id && Array.isArray(sObj.slots)) {
-          await this.saveSeries(sObj);
+          await this.saveSeries(sObj, { strict: true });
           cloudIds.add(String(sObj.id));
           downloaded++;
           if (onProgress) onProgress(downloaded, pendingDownloads.length, sObj.title || task.sid);
@@ -4243,7 +5274,7 @@ Object.assign(PCApp, {
         const snapshot = [...(this.state.seriesList || [])];
         for (const loc of snapshot) {
           if (!cloudIds.has(String(loc.id))) {
-            await this.deleteSeriesById(loc.id);
+            await this.deleteSeriesById(loc.id, { strict: true });
             removed++;
           }
         }
