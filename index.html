@@ -101,9 +101,10 @@
         <p id="headerStats" class="text-[11px] text-zinc-600 font-bold truncate">總計 0 張 · ★ 0 張最愛</p>
       </div>
     </div>
-    <div class="flex items-center gap-1.5 shrink-0">
-      <button onclick="openBackupModal()" class="w-9 h-9 rounded-2xl bg-amber-100 neo-btn flex items-center justify-center text-base" data-i18n-title="header.backupTitle" title="備份與還原">📦</button>
-      <button onclick="toggleSearchBar()" id="topSearchBtn" class="w-9 h-9 rounded-2xl bg-white neo-btn flex items-center justify-center text-base" data-i18n-title="header.searchTitle" title="搜尋">🔍</button>
+    <div class="flex items-center gap-1 shrink-0">
+      <button onclick="openBackupModal()" class="w-8 h-8 rounded-2xl bg-amber-100 neo-btn flex items-center justify-center text-sm" data-i18n-title="header.backupTitle" title="備份與還原">📦</button>
+      <button onclick="toggleSearchBar()" id="topSearchBtn" class="w-8 h-8 rounded-2xl bg-white neo-btn flex items-center justify-center text-sm" data-i18n-title="header.searchTitle" title="搜尋">🔍</button>
+      <button type="button" onclick="window.toggleQuickLangPopover?.(event)" id="topLangSwitchBtn" class="w-8 h-8 rounded-2xl bg-sky-100 neo-btn flex items-center justify-center text-sm relative shrink-0" data-i18n-title="lang.label" title="🌐 介面語言 / 言語 / Language"><span>🌐</span><span id="topLangBadge" class="absolute -bottom-1 -right-1 px-1 rounded-full bg-cheki-dark text-white text-[8.5px] font-black leading-tight border border-white pointer-events-none">中</span></button>
     </div>
   </header>
 

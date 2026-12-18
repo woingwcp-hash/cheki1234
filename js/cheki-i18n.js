@@ -754,6 +754,90 @@
       btn.classList.toggle('bg-white', !active);
       btn.classList.toggle('text-zinc-700', !active);
     });
+
+    const topBadge = typeof document.getElementById === 'function' ? document.getElementById('topLangBadge') : null;
+    if (topBadge) {
+      topBadge.textContent = currentLang === 'ja' ? '日' : (currentLang === 'en' ? 'EN' : '中');
+    }
+
+    if (typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('[data-lang-check]').forEach((el) => {
+        const l = el.getAttribute('data-lang-check');
+        el.classList.toggle('opacity-0', l !== currentLang);
+      });
+    }
+  }
+
+  function closeQuickLangPopover() {
+    const wrap = typeof document.getElementById === 'function' ? document.getElementById('quickLangPopoverWrap') : null;
+    if (wrap) wrap.classList.add('hidden');
+  }
+
+  function ensureQuickLangPopover() {
+    if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return null;
+    let wrap = document.getElementById('quickLangPopoverWrap');
+    if (wrap) return wrap;
+
+    wrap = document.createElement('div');
+    wrap.id = 'quickLangPopoverWrap';
+    wrap.className = 'hidden fixed inset-0 z-50 bg-transparent';
+    wrap.innerHTML = `
+      <div class="fixed inset-0" onclick="window.closeQuickLangPopover?.()"></div>
+      <div id="quickLangPopoverCard" onclick="event.stopPropagation()" class="fixed w-56 rounded-2xl bg-white border-[2.5px] border-cheki-dark shadow-[4px_4px_0_#1e1b18] p-2.5 space-y-2 z-10">
+        <div class="flex items-center justify-between border-b-2 border-cheki-dark pb-1.5 px-0.5 gap-1">
+          <span data-i18n="lang.label" class="text-[11px] font-black text-zinc-800 truncate">🌐 介面語言 / 言語 / Language</span>
+          <button type="button" onclick="window.closeQuickLangPopover?.()" class="w-6 h-6 rounded-full bg-pink-100 border border-cheki-dark text-[11px] font-black leading-none flex items-center justify-center shrink-0">✕</button>
+        </div>
+        <div class="flex flex-col gap-1.5" id="quickLangPopoverOptions">
+          <button type="button" data-lang-pill="zh-Hant" onclick="window.setChekiLanguage?.('zh-Hant')" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark text-xs font-black flex items-center justify-between transition bg-white text-zinc-700 active:scale-95">
+            <span>🇹🇼 繁體中文</span>
+            <span data-lang-check="zh-Hant" class="text-xs font-black">✓</span>
+          </button>
+          <button type="button" data-lang-pill="ja" onclick="window.setChekiLanguage?.('ja')" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark text-xs font-black flex items-center justify-between transition bg-white text-zinc-700 active:scale-95">
+            <span>🇯🇵 日本語</span>
+            <span data-lang-check="ja" class="text-xs font-black opacity-0">✓</span>
+          </button>
+          <button type="button" data-lang-pill="en" onclick="window.setChekiLanguage?.('en')" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark text-xs font-black flex items-center justify-between transition bg-white text-zinc-700 active:scale-95">
+            <span>🇺🇸 English</span>
+            <span data-lang-check="en" class="text-xs font-black opacity-0">✓</span>
+          </button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+    return wrap;
+  }
+
+  function toggleQuickLangPopover(e) {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    if (typeof window.closeTopMoreToolsMenu === 'function') window.closeTopMoreToolsMenu();
+    const wrap = ensureQuickLangPopover();
+    if (!wrap) return;
+    const willOpen = wrap.classList.contains('hidden');
+    if (!willOpen) {
+      closeQuickLangPopover();
+      return;
+    }
+    const card = document.getElementById('quickLangPopoverCard');
+    const btn = document.getElementById('topLangSwitchBtn');
+    if (card) {
+      if (btn && typeof btn.getBoundingClientRect === 'function' && typeof window !== 'undefined') {
+        const r = btn.getBoundingClientRect();
+        card.style.top = `${Math.round(r.bottom + 8)}px`;
+        card.style.right = `${Math.max(12, Math.round(window.innerWidth - r.right))}px`;
+      } else {
+        card.style.top = '58px';
+        card.style.right = '12px';
+      }
+    }
+    applyDom();
+    wrap.classList.remove('hidden');
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', (e) => {
+      if (e && e.key === 'Escape') closeQuickLangPopover();
+    });
   }
 
   function refreshDynamicViews() {
@@ -796,6 +880,7 @@
       if (!SUPPORTED_LANGS.includes(lang)) return currentLang;
       currentLang = lang;
       try { localStorage.setItem(STORAGE_KEY, lang); } catch (_) {}
+      closeQuickLangPopover();
       applyDom();
       refreshDynamicViews();
       if (showToast && typeof window.showChekiToast === 'function') {
@@ -824,5 +909,7 @@
 
   window.t = t;
   window.setChekiLanguage = (lang) => window.ChekiI18n.setLang(lang, true);
+  window.toggleQuickLangPopover = toggleQuickLangPopover;
+  window.closeQuickLangPopover = closeQuickLangPopover;
   syncHtmlAttributes();
 })();

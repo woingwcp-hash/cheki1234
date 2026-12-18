@@ -130,6 +130,13 @@
       }
     }
 
+    const langPop = document.getElementById('quickLangPopoverWrap');
+    if (langPop && !langPop.classList.contains('hidden')) {
+      if (typeof window.closeQuickLangPopover === 'function') window.closeQuickLangPopover();
+      else langPop.classList.add('hidden');
+      return true;
+    }
+
     const morePop = document.getElementById('topMoreToolsModalWrap');
     if (morePop && !morePop.classList.contains('hidden')) {
       if (typeof window.closeTopMoreToolsMenu === 'function') window.closeTopMoreToolsMenu();

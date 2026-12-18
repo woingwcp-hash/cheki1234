@@ -2185,6 +2185,16 @@
           <button type="button" onclick="closeBackupModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm shrink-0">✕</button>
         </div>
 
+        <!-- 語言切換列（於所有設定分頁頂部直接顯示） -->
+        <div class="rounded-2xl border-2 border-cheki-dark bg-sky-50/70 p-2.5 space-y-1.5">
+          <p class="text-[11px] font-black text-zinc-800">${escHtml(typeof window.t === 'function' ? window.t('lang.label') : '🌐 介面語言 / 言語 / Language')}</p>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button type="button" data-lang-pill="zh-Hant" onclick="window.setChekiLanguage?.('zh-Hant')" class="py-1.5 rounded-xl border-2 border-cheki-dark text-[11px] font-black transition ${(window.ChekiI18n?.getLang?.() || 'zh-Hant') === 'zh-Hant' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">繁體中文</button>
+            <button type="button" data-lang-pill="ja" onclick="window.setChekiLanguage?.('ja')" class="py-1.5 rounded-xl border-2 border-cheki-dark text-[11px] font-black transition ${window.ChekiI18n?.getLang?.() === 'ja' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">日本語</button>
+            <button type="button" data-lang-pill="en" onclick="window.setChekiLanguage?.('en')" class="py-1.5 rounded-xl border-2 border-cheki-dark text-[11px] font-black transition ${window.ChekiI18n?.getLang?.() === 'en' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">English</button>
+          </div>
+        </div>
+
         <!-- 分頁切換列 -->
         <div class="grid grid-cols-2 gap-1.5 bg-zinc-100 p-1 rounded-2xl border-2 border-cheki-dark">
           <button type="button" onclick="switchBackupModalTab('storage')" class="py-1.5 rounded-xl text-xs font-black transition ${isStorage ? 'bg-cheki-accent text-white neo-btn' : 'text-zinc-600'}">
@@ -2235,16 +2245,8 @@
             </div>
           </div>
         ` : `
-          <!-- 分頁 2：語言、個人應援設定 & Google Play 私隱權聲明 -->
+          <!-- 分頁 2：個人應援設定 & Google Play 私隱權聲明 -->
           <div class="space-y-3">
-            <div class="rounded-2xl border-2 border-cheki-dark bg-sky-50/70 p-2.5 space-y-1.5">
-              <p class="text-[11px] font-black text-zinc-800">${escHtml(typeof window.t === 'function' ? window.t('lang.label') : '🌐 介面語言 / 言語 / Language')}</p>
-              <div class="grid grid-cols-3 gap-1.5">
-                <button type="button" data-lang-pill="zh-Hant" onclick="window.setChekiLanguage?.('zh-Hant')" class="py-1.5 rounded-xl border-2 border-cheki-dark text-[11px] font-black transition ${(window.ChekiI18n?.getLang?.() || 'zh-Hant') === 'zh-Hant' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">繁體中文</button>
-                <button type="button" data-lang-pill="ja" onclick="window.setChekiLanguage?.('ja')" class="py-1.5 rounded-xl border-2 border-cheki-dark text-[11px] font-black transition ${window.ChekiI18n?.getLang?.() === 'ja' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">日本語</button>
-                <button type="button" data-lang-pill="en" onclick="window.setChekiLanguage?.('en')" class="py-1.5 rounded-xl border-2 border-cheki-dark text-[11px] font-black transition ${window.ChekiI18n?.getLang?.() === 'en' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">English</button>
-              </div>
-            </div>
 
             <div class="rounded-2xl border-2 border-cheki-dark bg-pink-50/50 p-3 space-y-2.5">
               <div>

@@ -3344,6 +3344,7 @@
             <button type="button" onclick="closeTopMoreToolsMenu()" class="w-6 h-6 rounded-full bg-pink-100 border border-cheki-dark text-[11px] font-black leading-none flex items-center justify-center">✕</button>
           </div>
 
+          <p data-i18n="lang.label" class="text-[10.5px] font-black text-zinc-700 px-0.5 -mb-0.5">🌐 介面語言 / 言語 / Language</p>
           <div class="grid grid-cols-3 gap-1.5" id="moreToolsLangSwitcher">
             <button type="button" data-lang-pill="zh-Hant" onclick="window.setChekiLanguage?.('zh-Hant')" class="py-1 rounded-xl border-2 border-cheki-dark text-[10.5px] font-black transition ${(window.ChekiI18n?.getLang?.() || 'zh-Hant') === 'zh-Hant' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">繁中</button>
             <button type="button" data-lang-pill="ja" onclick="window.setChekiLanguage?.('ja')" class="py-1 rounded-xl border-2 border-cheki-dark text-[10.5px] font-black transition ${window.ChekiI18n?.getLang?.() === 'ja' ? 'bg-cheki-accent text-white' : 'bg-white text-zinc-700'}">日本語</button>
@@ -3401,6 +3402,7 @@
 
     window.toggleTopMoreToolsMenu = function(e) {
       if (e) e.stopPropagation();
+      if (typeof window.closeQuickLangPopover === 'function') window.closeQuickLangPopover();
       ensureTopMoreToolsPopoverExists();
       const wrap = document.getElementById('topMoreToolsModalWrap');
       if (!wrap) return;
@@ -3409,6 +3411,9 @@
       if (!willOpen) {
         wrap.classList.add('hidden');
         return;
+      }
+      if (window.ChekiI18n && typeof window.ChekiI18n.applyDom === 'function') {
+        window.ChekiI18n.applyDom();
       }
 
       if (typeof window.triggerHaptic === 'function') window.triggerHaptic(8);
@@ -3476,13 +3481,13 @@
       });
 
       // 2. 收緊右側按鈕組間距，將倒數膠囊略為緊湊化以釋放更多空間
-      rightContainer.classList.remove('gap-2', 'gap-2.5');
-      rightContainer.classList.add('gap-1.5', 'shrink-0');
+      rightContainer.classList.remove('gap-1.5', 'gap-2', 'gap-2.5');
+      rightContainer.classList.add('gap-1', 'shrink-0');
 
       [...rightContainer.children].forEach(el => {
         if ((el.textContent || '').includes('⏳')) {
           el.classList.remove('px-3', 'px-3.5');
-          el.classList.add('px-2.5', 'whitespace-nowrap');
+          el.classList.add('px-2', 'whitespace-nowrap');
         }
       });
 
@@ -3498,13 +3503,13 @@
         });
       }
 
-      // 4. 在「🔍 搜尋」右側插入單一「🧰 更多工具」按鈕
+      // 4. 在「🔍 搜尋」/「🌐 語言」右側插入單一「🧰 更多工具」按鈕
       if (!document.getElementById('topMoreToolsBtn')) {
         const moreBtn = document.createElement('button');
         moreBtn.type = 'button';
         moreBtn.id = 'topMoreToolsBtn';
         moreBtn.onclick = window.toggleTopMoreToolsMenu;
-        moreBtn.className = 'w-9 h-9 rounded-2xl bg-gradient-to-br from-amber-100 via-white to-sky-100 neo-btn flex items-center justify-center text-base shrink-0 relative active:scale-95 transition';
+        moreBtn.className = 'w-8 h-8 rounded-2xl bg-gradient-to-br from-amber-100 via-white to-sky-100 neo-btn flex items-center justify-center text-sm shrink-0 relative active:scale-95 transition';
         moreBtn.title = '更多工具（主題 / 抽卡 / 帳本 / 備份）';
         moreBtn.innerHTML = `
           <span>🧰</span>
@@ -3532,7 +3537,10 @@
     }
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') window.closeTopMoreToolsMenu();
+      if (e.key === 'Escape') {
+        window.closeTopMoreToolsMenu();
+        if (typeof window.closeQuickLangPopover === 'function') window.closeQuickLangPopover();
+      }
     });
 
     window.ChekiBootstrap.register('consolidateTopHeaderLayout', 800, consolidateTopHeaderLayout);
