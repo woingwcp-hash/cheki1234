@@ -506,25 +506,26 @@
     <div class="bg-cheki-surface w-full max-w-md rounded-3xl neo-box p-4 space-y-3 max-h-[92vh] overflow-y-auto">
       <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
         <h3 id="modalTitle" class="font-black text-base">✨ 新增 / 編輯拍立得</h3>
-        <button onclick="closeEditModal()" class="w-8 h-8 rounded-full bg-white neo-btn font-black">✕</button>
+        <button type="button" onclick="closeEditModal()" class="w-8 h-8 rounded-full bg-white neo-btn font-black">✕</button>
       </div>
 
       <div class="space-y-2">
         <div class="grid grid-cols-2 gap-2">
-          <!-- 原生系統相機：直接調用手機最高像素感光元件與微距對焦 -->
-          <label class="py-2.5 px-2 rounded-xl bg-cheki-accent text-white neo-btn text-center font-black text-xs cursor-pointer flex items-center justify-center gap-1">
-            📷 系統相機拍照 (最超清)
-            <input id="cameraDirectInput" type="file" accept="image/*" capture="environment" class="hidden" onchange="handlePhotoUpload(event)">
-          </label>
-          <label class="py-2.5 px-2 rounded-xl bg-amber-200 neo-btn text-center font-black text-xs cursor-pointer flex items-center justify-center gap-1">
-            🖼️ 從相簿選取原圖
+          <!-- 優先使用 App 內建防反光相機（留在同一分頁不背景切換，避免按確定時被手機殺進程彈回首頁） -->
+          <button type="button" onclick="openLiveCameraScanner()" data-i18n="edit.camInAppBtn" class="py-2.5 px-2 rounded-xl bg-cheki-accent text-white neo-btn text-center font-black text-xs flex items-center justify-center gap-1 leading-tight">
+            📸 內建相機拍照（不彈回首頁）
+          </button>
+          <label class="py-2.5 px-2 rounded-xl bg-amber-200 neo-btn text-center font-black text-xs cursor-pointer flex items-center justify-center gap-1 leading-tight">
+            <span data-i18n="edit.galleryBtn">🖼️ 從相簿選取原圖</span>
             <input id="photoGalleryInput" type="file" accept="image/*" class="hidden" onchange="handlePhotoUpload(event)">
           </label>
         </div>
 
-        <button type="button" onclick="openLiveCameraScanner()" class="w-full py-2 rounded-xl bg-pink-100 neo-btn text-center font-black text-xs flex items-center justify-center gap-1.5">
-          📸 開啟防反光引導相機（支援 4K 流 + 2x 遠拍 + 雙拍消眩光）
+        <!-- 備用系統相機：先保存草稿防系統重載，並於 Capacitor 原生環境呼叫 @capacitor/camera -->
+        <button type="button" onclick="triggerSystemCameraInput()" data-i18n="edit.camSystemBtn" class="w-full py-2 rounded-xl bg-pink-100 neo-btn text-center font-black text-xs flex items-center justify-center gap-1.5">
+          📱 改用手機系統相機（備用）
         </button>
+        <input id="cameraDirectInput" type="file" accept="image/*" capture="environment" class="hidden" onchange="handlePhotoUpload(event)">
 
         <div id="previewContainer" oncontextmenu="return false;" class="hidden flex flex-col items-center bg-zinc-900 rounded-2xl p-2.5 space-y-2">
           <div class="flex items-center justify-between w-full px-1">
@@ -686,9 +687,9 @@
   <div id="liveCameraModal" oncontextmenu="return false;" class="hidden fixed inset-0 z-[80] bg-black flex flex-col justify-between p-3.5">
     <div class="space-y-1.5 z-10">
       <div class="flex justify-between items-center text-white gap-1">
-        <button onclick="closeLiveCameraScanner()" class="px-3 py-1.5 rounded-xl bg-zinc-800 border border-zinc-600 text-xs font-black shrink-0">✕ 關閉</button>
+        <button type="button" onclick="closeLiveCameraScanner()" class="px-3 py-1.5 rounded-xl bg-zinc-800 border border-zinc-600 text-xs font-black shrink-0">✕ 關閉</button>
         <div class="px-3 py-1 rounded-full bg-zinc-800 border border-zinc-600 text-[11px] font-black text-pink-300 truncate text-center">💎 4K 超清防反光掃描模式</div>
-        <button onclick="switchCameraFacing()" class="px-3 py-1.5 rounded-xl bg-zinc-800 border border-zinc-600 text-xs font-black shrink-0">🔄 鏡頭</button>
+        <button type="button" onclick="switchCameraFacing()" class="px-3 py-1.5 rounded-xl bg-zinc-800 border border-zinc-600 text-xs font-black shrink-0">🔄 鏡頭</button>
       </div>
       <div id="glareWarningBadge" class="w-full py-1 px-3 rounded-xl bg-zinc-800/90 text-emerald-300 border border-zinc-700 text-[11px] font-black text-center">
         ✨ 光線理想（可微傾手機避開反光，拍後進入四點對齊白邊）
@@ -722,7 +723,7 @@
 
       <div id="dualShotStepHint" class="text-[11px] font-black text-amber-300 min-h-[16px]"></div>
 
-      <button onclick="captureLivePhoto()" class="w-16 h-16 rounded-full bg-white border-4 border-emerald-400 flex items-center justify-center shadow-lg active:scale-90 transition">
+      <button type="button" onclick="captureLivePhoto()" class="w-16 h-16 rounded-full bg-white border-4 border-emerald-400 flex items-center justify-center shadow-lg active:scale-90 transition">
         <div id="shutterInnerCircle" class="w-12 h-12 rounded-full bg-cheki-accent"></div>
       </button>
     </div>

@@ -99,6 +99,12 @@
     window.ChekiBootstrap.onReady(fn);
   };
 
+  window.ChekiBootstrap.onDbReady(() => {
+    if (typeof window.restorePendingCameraDraftIfAny === 'function') {
+      window.restorePendingCameraDraftIfAny();
+    }
+  });
+
   window.registerChekiServiceWorker = function() {
     try {
       if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -2308,25 +2314,61 @@ function scatterDeskCards() {
       if (!navigator.mediaDevices?.getUserMedia) {
         if (!isCameraStale()) {
           closeLiveCameraScanner();
-          document.getElementById('cameraDirectInput')?.click();
+          triggerSystemCameraInput();
         }
         return;
       }
+
+      const preferredFacing = useFrontCamera ? 'user' : { ideal: 'environment' };
+      const constraintTiers = [
+        { video: { facingMode: preferredFacing, width: { ideal: 2560 }, height: { ideal: 1920 } }, audio: false },
+        { video: { facingMode: preferredFacing }, audio: false },
+        { video: true, audio: false }
+      ];
+
+      let stream = null;
+      let lastErr = null;
+      for (let i = 0; i < constraintTiers.length; i++) {
+        if (isCameraStale()) return;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraintTiers[i]);
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const errName = String(err?.name || '');
+          const isConstraintErr = /OverconstrainedError|ConstraintNotSatisfiedError|TypeError/i.test(errName);
+          if (!isConstraintErr) break;
+        }
+      }
+
+      if (!stream || lastErr) {
+        if (!isCameraStale()) {
+          closeLiveCameraScanner();
+          const msg = typeof window.t === 'function'
+            ? window.t('edit.camPermDeniedToast')
+            : '⚠️ 未取得相機權限，請於瀏覽器設定允許相機，或改用「🖼️ 從相簿選取原圖」。';
+          if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4500);
+          else alert(msg);
+        }
+        return;
+      }
+
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: useFrontCamera ? 'user' : { ideal: 'environment' },
-            width: { ideal: 3840, min: 1280 },
-            height: { ideal: 2160, min: 720 },
-            advanced: [{ focusMode: 'continuous' }]
-          },
-          audio: false
-        });
         if (isCameraStale()) {
           try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
           return;
         }
         cameraStream = stream;
+        const videoTrack = stream.getVideoTracks?.()[0];
+        if (videoTrack && typeof videoTrack.getCapabilities === 'function' && typeof videoTrack.applyConstraints === 'function') {
+          try {
+            const caps = videoTrack.getCapabilities();
+            if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous')) {
+              videoTrack.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+            }
+          } catch (_) {}
+        }
         const video = document.getElementById('cameraVideo');
         if (!video) {
           try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
@@ -2340,9 +2382,15 @@ function scatterDeskCards() {
           startLiveGlareCheckLoop();
         };
       } catch (err) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        if (cameraStream === stream) cameraStream = null;
         if (!isCameraStale()) {
           closeLiveCameraScanner();
-          document.getElementById('cameraDirectInput')?.click();
+          const msg = typeof window.t === 'function'
+            ? window.t('edit.camPermDeniedToast')
+            : '⚠️ 未取得相機權限，請於瀏覽器設定允許相機，或改用「🖼️ 從相簿選取原圖」。';
+          if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4500);
+          else alert(msg);
         }
       }
     }
@@ -2485,31 +2533,57 @@ function scatterDeskCards() {
 
     
 
+    function canvasToBoundedDataUrl(srcCanvas, maxSide = 2048, quality = 0.92) {
+      if (!srcCanvas || !srcCanvas.width || !srcCanvas.height) return '';
+      if (srcCanvas.width <= maxSide && srcCanvas.height <= maxSide) {
+        return srcCanvas.toDataURL('image/jpeg', quality);
+      }
+      const scale = maxSide / Math.max(srcCanvas.width, srcCanvas.height);
+      const outW = Math.max(1, Math.round(srcCanvas.width * scale));
+      const outH = Math.max(1, Math.round(srcCanvas.height * scale));
+      const tmp = document.createElement('canvas');
+      tmp.width = outW;
+      tmp.height = outH;
+      const tCtx = tmp.getContext('2d');
+      tCtx.imageSmoothingEnabled = true;
+      tCtx.imageSmoothingQuality = 'high';
+      tCtx.drawImage(srcCanvas, 0, 0, outW, outH);
+      const out = tmp.toDataURL('image/jpeg', quality);
+      tmp.width = 0;
+      tmp.height = 0;
+      return out;
+    }
+
     function captureLivePhoto() {
       const video = document.getElementById('cameraVideo');
-      if (!video.videoWidth) return;
+      if (!video || !video.videoWidth) return;
       const frameCanvas = captureZoomedVideoFrame(video);
 
       if (dualShotEnabled) {
         if (!dualShotFirstCanvas) {
           dualShotFirstCanvas = frameCanvas;
           const ghost = document.getElementById('dualShotGhostImg');
-          ghost.src = frameCanvas.toDataURL('image/jpeg', 0.85);
+          ghost.src = canvasToBoundedDataUrl(frameCanvas, 1280, 0.85);
           ghost.classList.remove('hidden');
           document.getElementById('dualShotStepHint').textContent = '📸 已拍第1張！請微調角度避開反光，再按快門合成';
           return;
         } else {
-          const blended = blendDualShotAntiGlare(dualShotFirstCanvas, frameCanvas);
+          const firstCanvas = dualShotFirstCanvas;
+          const blended = blendDualShotAntiGlare(firstCanvas, frameCanvas);
           dualShotFirstCanvas = null;
+          firstCanvas.width = 0; firstCanvas.height = 0;
+          frameCanvas.width = 0; frameCanvas.height = 0;
           document.getElementById('dualShotGhostImg').classList.add('hidden');
-          const dataUrl = blended.toDataURL('image/jpeg', 0.96);
+          const dataUrl = canvasToBoundedDataUrl(blended, 2048, 0.92);
+          blended.width = 0; blended.height = 0;
           closeLiveCameraScanner();
           compressAndSetImage(dataUrl, true);
           return;
         }
       }
 
-      const dataUrl = frameCanvas.toDataURL('image/jpeg', 0.96);
+      const dataUrl = canvasToBoundedDataUrl(frameCanvas, 2048, 0.92);
+      frameCanvas.width = 0; frameCanvas.height = 0;
       closeLiveCameraScanner();
       compressAndSetImage(dataUrl, true);
     }
@@ -2967,6 +3041,7 @@ function scatterDeskCards() {
 
     function closeEditModal() {
       cancelPendingFilterPreview();
+      if (typeof window.clearPendingCameraDraft === 'function') window.clearPendingCameraDraft();
       document.getElementById('editCardModal').classList.add('hidden');
       uncroppedOriginalDataUrl = '';
       rawUploadDataUrl = '';
@@ -3003,15 +3078,204 @@ function scatterDeskCards() {
       }
     }
 
+    const CAMERA_DRAFT_STORAGE_KEY = 'cheki_pending_camera_draft';
+
+    function savePendingCameraDraft(context = 'cheki', extra = {}) {
+      try {
+        if (typeof sessionStorage === 'undefined') return;
+        const payload = {
+          ts: Date.now(),
+          context: context || 'cheki',
+          tab: typeof currentTab === 'string' ? currentTab : 'desk',
+          editingCardId: editingCardId ?? null,
+          member: document.getElementById('cardMemberInput')?.value || '',
+          date: document.getElementById('cardDateInput')?.value || '',
+          locationName: document.getElementById('cardLocationInput')?.value || '',
+          note: document.getElementById('cardNoteInput')?.value || '',
+          albums: typeof editingSelectedAlbums !== 'undefined' && editingSelectedAlbums ? [...editingSelectedAlbums] : [],
+          backColor: typeof selectedBackColor === 'string' ? selectedBackColor : '#60A5FA',
+          priceAmount: document.getElementById('cardPriceAmountInput')?.value || '',
+          priceCurrency: document.getElementById('cardPriceCurrencySelect')?.value || '',
+          ...extra
+        };
+        sessionStorage.setItem(CAMERA_DRAFT_STORAGE_KEY, JSON.stringify(payload));
+      } catch (_) {}
+    }
+
+    function readPendingCameraDraft() {
+      try {
+        if (typeof sessionStorage === 'undefined') return null;
+        const raw = sessionStorage.getItem(CAMERA_DRAFT_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return null;
+        const age = Date.now() - Number(parsed.ts || 0);
+        if (!Number.isFinite(age) || age < 0 || age > 5 * 60 * 1000) {
+          sessionStorage.removeItem(CAMERA_DRAFT_STORAGE_KEY);
+          return null;
+        }
+        return parsed;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function clearPendingCameraDraft() {
+      try {
+        if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(CAMERA_DRAFT_STORAGE_KEY);
+      } catch (_) {}
+    }
+
+    function triggerSystemCameraInput() {
+      savePendingCameraDraft('cheki');
+      if (window.ChekiNative?.isNative?.() && typeof window.ChekiNative.captureCameraPhoto === 'function') {
+        Promise.resolve(window.ChekiNative.captureCameraPhoto('cheki'))
+          .then((handled) => {
+            if (!handled) document.getElementById('cameraDirectInput')?.click();
+          })
+          .catch(() => {
+            document.getElementById('cameraDirectInput')?.click();
+          });
+        return;
+      }
+      document.getElementById('cameraDirectInput')?.click();
+    }
+
+    function restorePendingCameraDraftIfAny() {
+      const draft = readPendingCameraDraft();
+      if (!draft || (draft.context && draft.context !== 'cheki')) return false;
+      clearPendingCameraDraft();
+
+      try {
+        if (draft.tab && ['albums', 'binder', 'calendar', 'stats', 'desk'].includes(draft.tab) && draft.tab !== currentTab && typeof switchTab === 'function') {
+          switchTab(draft.tab);
+        }
+        if (draft.editingCardId && Array.isArray(cards) && cards.some(c => c.id === draft.editingCardId) && typeof window.openEditFromInspect === 'function') {
+          inspectingCardId = draft.editingCardId;
+          window.openEditFromInspect();
+        } else if (typeof window.openAddModal === 'function') {
+          window.openAddModal();
+        } else {
+          document.getElementById('editCardModal')?.classList.remove('hidden');
+        }
+
+        const memEl = document.getElementById('cardMemberInput');
+        if (memEl && typeof draft.member === 'string') memEl.value = draft.member;
+        const dateEl = document.getElementById('cardDateInput');
+        if (dateEl && typeof draft.date === 'string' && draft.date) dateEl.value = draft.date;
+        const locEl = document.getElementById('cardLocationInput');
+        if (locEl && typeof draft.locationName === 'string') locEl.value = draft.locationName;
+        const noteEl = document.getElementById('cardNoteInput');
+        if (noteEl && typeof draft.note === 'string') noteEl.value = draft.note;
+        if (Array.isArray(draft.albums) && draft.albums.length > 0) {
+          editingSelectedAlbums = new Set(draft.albums);
+          if (typeof renderEditAlbumPills === 'function') renderEditAlbumPills();
+        }
+        if (draft.backColor && typeof selectBackColor === 'function') {
+          selectBackColor(draft.backColor);
+        }
+        const priceEl = document.getElementById('cardPriceAmountInput');
+        if (priceEl && draft.priceAmount !== undefined) priceEl.value = String(draft.priceAmount);
+        const curEl = document.getElementById('cardPriceCurrencySelect');
+        if (curEl && draft.priceCurrency) curEl.value = draft.priceCurrency;
+
+        const restoredPhoto = window.__chekiRestoredCameraPhoto;
+        if (restoredPhoto) {
+          window.__chekiRestoredCameraPhoto = null;
+          if (typeof window.compressAndSetImage === 'function') {
+            window.compressAndSetImage(restoredPhoto, true);
+          }
+          const okMsg = typeof window.t === 'function' ? window.t('edit.camPhotoRestoredToast') : '📸 已自動還原剛才拍攝的相片！';
+          if (typeof window.showChekiToast === 'function') window.showChekiToast(okMsg, 4000);
+        } else {
+          const recMsg = typeof window.t === 'function'
+            ? window.t('edit.camReloadRecoveredToast')
+            : '🔄 系統相機剛才佔用過多記憶體令頁面重整，已自動幫你還原編輯畫面！建議改用「📸 內建相機拍照」就不會彈回首頁。';
+          if (typeof window.showChekiToast === 'function') window.showChekiToast(recMsg, 5500);
+        }
+        return true;
+      } catch (err) {
+        console.warn('[ChekiPocket] restorePendingCameraDraftIfAny error:', err);
+        return false;
+      }
+    }
+
+    window.savePendingCameraDraft = savePendingCameraDraft;
+    window.readPendingCameraDraft = readPendingCameraDraft;
+    window.clearPendingCameraDraft = clearPendingCameraDraft;
+    window.triggerSystemCameraInput = triggerSystemCameraInput;
+    window.restorePendingCameraDraftIfAny = restorePendingCameraDraftIfAny;
+
     function handlePhotoUpload(e) {
-      const file = e.target.files[0];
+      const inputEl = e?.target;
+      const file = inputEl?.files?.[0];
       if (!file) return;
+      clearPendingCameraDraft();
+
+      const clearInput = () => {
+        try { if (inputEl) inputEl.value = ''; } catch (_) {}
+      };
+      const showDecodeErr = () => {
+        const msg = typeof window.t === 'function'
+          ? window.t('edit.photoDecodeError')
+          : '❌ 無法讀取或解碼這張相片（檔案可能過大或格式不支援），請重試或改用內建相機。';
+        if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4500);
+        else alert(msg);
+      };
+
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const objUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const maxSide = 2048;
+            let w = img.naturalWidth || img.width;
+            let h = img.naturalHeight || img.height;
+            if (!w || !h) throw new Error('Invalid image dimensions');
+            if (w > maxSide || h > maxSide) {
+              if (w > h) { h = Math.round(h * (maxSide / w)); w = maxSide; }
+              else { w = Math.round(w * (maxSide / h)); h = maxSide; }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, w, h);
+            const outDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+            canvas.width = 0;
+            canvas.height = 0;
+            compressAndSetImage(outDataUrl, true);
+          } catch (_) {
+            showDecodeErr();
+          } finally {
+            try { URL.revokeObjectURL(objUrl); } catch (_) {}
+            clearInput();
+          }
+        };
+        img.onerror = () => {
+          try { URL.revokeObjectURL(objUrl); } catch (_) {}
+          clearInput();
+          showDecodeErr();
+        };
+        img.src = objUrl;
+        return;
+      }
+
       const reader = new FileReader();
       reader.onload = (ev) => {
-        compressAndSetImage(ev.target.result, true);
+        try {
+          compressAndSetImage(ev.target.result, true);
+        } finally {
+          clearInput();
+        }
+      };
+      reader.onerror = () => {
+        clearInput();
+        showDecodeErr();
       };
       reader.readAsDataURL(file);
-      e.target.value = '';
     }
 
     

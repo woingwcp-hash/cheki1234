@@ -218,6 +218,13 @@
       'native.cloudV11Title': 'Google Drive 雲端同步將於 v1.1 原生支援',
       'native.cloudV11Msg': '📦 為符合 Android 系統瀏覽器登入安全規範，v1.0 請先使用「📦 備份與設定 -> 匯出完整備份檔 (.json)」透過系統分享保存或轉移資料；原生 Google 登入雲端同步將於 v1.1 推出！',
       'native.shareDone': '✅ 已準備檔案分享 / 儲存',
+      'edit.camInAppBtn': '📸 內建相機拍照（不彈回首頁）',
+      'edit.galleryBtn': '🖼️ 從相簿選取原圖',
+      'edit.camSystemBtn': '📱 改用手機系統相機（備用）',
+      'edit.camReloadRecoveredToast': '🔄 系統相機剛才佔用過多記憶體令頁面重整，已自動幫你還原編輯畫面！建議改用「📸 內建相機拍照」就不會彈回首頁。',
+      'edit.camPermDeniedToast': '⚠️ 未取得相機權限，請於瀏覽器設定允許相機，或改用「🖼️ 從相簿選取原圖」。',
+      'edit.camPhotoRestoredToast': '📸 已自動還原剛才拍攝的相片！',
+      'edit.photoDecodeError': '❌ 無法讀取或解碼這張相片（檔案可能過大或格式不支援），請重試或改用內建相機。',
     },
 
     'ja': {
@@ -432,6 +439,13 @@
       'native.cloudV11Title': 'Google Drive クラウド同期は v1.1 で対応予定です',
       'native.cloudV11Msg': '📦 Androidの認証セキュリティ仕様のため、v1.0では「📦 バックアップ・設定 → バックアップを書き出す (.json)」から端末保存・共有をご利用ください。ネイティブGoogle連携はv1.1にて対応予定です！',
       'native.shareDone': '✅ ファイル共有・保存の準備が完了しました',
+      'edit.camInAppBtn': '📸 内蔵カメラで撮影（安定）',
+      'edit.galleryBtn': '🖼️ アルバムから選択',
+      'edit.camSystemBtn': '📱 端末の標準カメラを使う（予備）',
+      'edit.camReloadRecoveredToast': '🔄 標準カメラ起動中にページが再読み込みされたため、入力内容を復元しました。「📸 内蔵カメラで撮影」を使うとホームに戻らず安定します。',
+      'edit.camPermDeniedToast': '⚠️ カメラ権限がありません。設定で許可するか「🖼️ アルバムから選択」をご利用ください。',
+      'edit.camPhotoRestoredToast': '📸 先ほど撮影した写真を自動で復元しました！',
+      'edit.photoDecodeError': '❌ この写真を読み込めませんでした（サイズ過大または未対応形式）。もう一度お試しください。',
     },
 
     'en': {
@@ -646,6 +660,13 @@
       'native.cloudV11Title': 'Google Drive Sync Coming in v1.1',
       'native.cloudV11Msg': '📦 Due to Android WebView OAuth restrictions, v1.0 uses local JSON export/share in Backup & Settings. Native Google Sign-In Drive sync will arrive in v1.1!',
       'native.shareDone': '✅ File ready to share or save',
+      'edit.camInAppBtn': '📸 In-App Camera (Stable)',
+      'edit.galleryBtn': '🖼️ Pick from Gallery',
+      'edit.camSystemBtn': '📱 Use System Camera (Fallback)',
+      'edit.camReloadRecoveredToast': '🔄 The OS reloaded the tab during System Camera capture — your draft has been restored! Use "In-App Camera" to avoid reloads.',
+      'edit.camPermDeniedToast': '⚠️ Camera permission denied. Allow camera access in settings or pick a photo from Gallery.',
+      'edit.camPhotoRestoredToast': '📸 Automatically restored your captured photo!',
+      'edit.photoDecodeError': '❌ Could not load or decode this photo. Please retry or use the in-app camera.',
     }
   };
 

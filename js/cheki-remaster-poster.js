@@ -20,15 +20,14 @@
       }
     }
 
-    // 🛠️ 關鍵修復 A：從相簿揀選 AI 高清圖時，直接保留 100% 原始檔案數據（不經 Canvas 壓縮！）
+    // 🛠️ 關鍵修復 A：相片上限 2048px（兼顧 >600 DPI 超清畫質與低記憶體佔用），避免手機解碼超大相片 OOM 重啟瀏覽器分頁
     window.compressAndSetImage = function(dataUrl, autoOpenCropper = false) {
       const img = new Image();
       img.onload = () => {
-        const maxSide = 4096;
+        const maxSide = 2048;
         let w = img.naturalWidth, h = img.naturalHeight;
         let finalDataUrl = dataUrl;
 
-        // 只有當相片大於 4096px 超巨型尺寸時才縮放；一般 AI 高清圖與手機相片 100% 原檔無損直通！
         if (w > maxSide || h > maxSide) {
           if (w > h) { h = Math.round(h * (maxSide / w)); w = maxSide; }
           else { w = Math.round(w * (maxSide / h)); h = maxSide; }
@@ -40,6 +39,8 @@
           ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(img, 0, 0, w, h);
           finalDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+          canvas.width = 0;
+          canvas.height = 0;
         }
 
         _preRemasterTrueOriginal = '';
@@ -53,10 +54,15 @@
         document.getElementById('previewContainer').classList.remove('hidden');
 
         const sizeTag = document.getElementById('detectedSizeTag');
-        if (sizeTag) sizeTag.textContent = `💎 100% 原檔無損畫質：${w}×${h}px`;
+        if (sizeTag) sizeTag.textContent = `💎 超清無損畫質：${w}×${h}px`;
         updateRemasterButtonUI();
 
         if (autoOpenCropper) openCropperModal();
+      };
+      img.onerror = () => {
+        const msg = typeof window.t === 'function' ? window.t('edit.photoDecodeError') : '❌ 無法讀取或解碼這張相片（檔案可能過大或格式不支援），請重試或改用內建相機。';
+        if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4000);
+        else alert(msg);
       };
       img.src = dataUrl;
     };
@@ -180,12 +186,16 @@
             }
           }
           dCtx.putImageData(dstImgData, 0, 0);
+          srcCanvas.width = 0;
+          srcCanvas.height = 0;
         }
 
         _remasterMode = 0;
         _preRemasterTrueOriginal = '';
         // 以 0.92（視覺無損典藏品質）儲存裁切結果，避免 JPEG 1.0 關閉色度抽樣造成體積暴漲 4 倍
         rawUploadDataUrl = dstCanvas.toDataURL('image/jpeg', 0.92);
+        dstCanvas.width = 0;
+        dstCanvas.height = 0;
         currentUploadDataUrl = rawUploadDataUrl;
         initFilterHistory({ sharpen: 0, deglare: 0, brightness: 100, contrast: 100 });
         document.getElementById('editPreviewImg').src = currentUploadDataUrl;
@@ -196,6 +206,11 @@
         }
         updateRemasterButtonUI();
         closeCropperModal();
+      };
+      img.onerror = () => {
+        const msg = typeof window.t === 'function' ? window.t('edit.photoDecodeError') : '❌ 無法讀取或解碼這張相片（檔案可能過大或格式不支援），請重試或改用內建相機。';
+        if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4000);
+        else alert(msg);
       };
       img.src = targetImgEl.src;
     };

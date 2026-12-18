@@ -1531,6 +1531,7 @@ window.PCApp = {
     } else {
       this.mountHeaderSwitchBtn();
     }
+    this.restorePendingCameraSession?.();
   }
 };
 // === [重構版 B 段貼在此行正下方] ===
@@ -1723,7 +1724,7 @@ Object.assign(PCApp, {
 
             <div class="grid grid-cols-3 gap-1.5 w-full">
               <button type="button" onclick="PCApp.startLiveCamera()" class="py-1.5 px-1.5 rounded-xl bg-emerald-400 text-zinc-950 font-black text-[11px] active:scale-95">📷 鏡頭直拍</button>
-              <button type="button" onclick="document.getElementById('pcScanCamInput').click()" class="py-1.5 px-1.5 rounded-xl bg-amber-300 text-zinc-950 font-black text-[11px] active:scale-95">📱 系統相機</button>
+              <button type="button" onclick="PCApp.triggerSystemCameraScan()" class="py-1.5 px-1.5 rounded-xl bg-amber-300 text-zinc-950 font-black text-[11px] active:scale-95">📱 系統相機</button>
               <button type="button" onclick="document.getElementById('pcScanFileInput').click()" class="py-1.5 px-1.5 rounded-xl bg-sky-400 text-zinc-950 font-black text-[11px] active:scale-95">🖼️ 相簿選相</button>
             </div>
             <div class="flex items-center gap-1.5 flex-wrap justify-center">
@@ -2526,10 +2527,73 @@ Object.assign(PCApp, {
     else this.scheduleScanRender(true);
   },
 
+  loadDataUrlToScanner(dataUrl) {
+    if (!dataUrl) return;
+    this.stopLiveCamera();
+    const im = new Image();
+    im.onload = () => {
+      this.loadSourceImageToScanner(im, 'quad');
+      if (typeof window.triggerHaptic === 'function') window.triggerHaptic(10);
+    };
+    im.onerror = () => {
+      const msg = typeof window.t === 'function' ? window.t('edit.photoDecodeError') : '❌ 無法讀取此相片格式，請再試一次！';
+      if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4000);
+      else alert(msg);
+    };
+    im.src = dataUrl;
+  },
+
+  triggerSystemCameraScan() {
+    window.savePendingCameraDraft?.('pc', {
+      pcSeriesId: this.getActiveSeries()?.id || '',
+      pcSlotIdx: this.scanner?.slotIdx ?? 0,
+      pcTargetSide: this.scanner?.targetSide || 'front',
+    });
+    if (window.ChekiNative?.isNative?.() && typeof window.ChekiNative.captureCameraPhoto === 'function') {
+      Promise.resolve(window.ChekiNative.captureCameraPhoto('pc'))
+        .then((handled) => {
+          if (!handled) document.getElementById('pcScanCamInput')?.click();
+        })
+        .catch(() => {
+          document.getElementById('pcScanCamInput')?.click();
+        });
+      return;
+    }
+    document.getElementById('pcScanCamInput')?.click();
+  },
+
+  restorePendingCameraSession() {
+    const draft = typeof window.readPendingCameraDraft === 'function' ? window.readPendingCameraDraft() : null;
+    if (!draft || draft.context !== 'pc') return false;
+    window.clearPendingCameraDraft?.();
+    if (this.state?.mode !== 'pc' && typeof this.toggleMode === 'function') {
+      this.toggleMode('pc');
+    }
+    if (draft.pcSeriesId && Array.isArray(this.state?.series) && this.state.series.some(s => s.id === draft.pcSeriesId)) {
+      this.state.activeSeriesId = draft.pcSeriesId;
+    }
+    this.openCardScanner(draft.pcSlotIdx ?? 0, draft.pcTargetSide || 'front');
+    const restoredPhoto = window.__chekiRestoredCameraPhoto;
+    if (restoredPhoto) {
+      window.__chekiRestoredCameraPhoto = null;
+      this.loadDataUrlToScanner(restoredPhoto);
+      if (typeof window.showChekiToast === 'function') {
+        window.showChekiToast(typeof window.t === 'function' ? window.t('edit.camPhotoRestoredToast') : '📸 已自動還原剛才拍攝的相片！', 4000);
+      }
+    } else if (typeof window.showChekiToast === 'function') {
+      window.showChekiToast(
+        typeof window.t === 'function' ? window.t('edit.camReloadRecoveredToast') : '🔄 系統相機剛才佔用過多記憶體令頁面重整，已自動幫你還原掃描視窗！',
+        5500
+      );
+    }
+    return true;
+  },
+
   handleScanFile(e) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+    const inputEl = e?.target;
+    const file = inputEl?.files?.[0];
     if (!file) return;
+    window.clearPendingCameraDraft?.();
     this.stopLiveCamera();
     const objUrl = URL.createObjectURL(file);
     const im = new Image();
@@ -2539,26 +2603,58 @@ Object.assign(PCApp, {
         if (typeof window.triggerHaptic === 'function') window.triggerHaptic(10);
       } finally {
         URL.revokeObjectURL(objUrl);
+        if (inputEl) inputEl.value = '';
       }
     };
-    im.onerror = () => { URL.revokeObjectURL(objUrl); alert('❌ 無法讀取此相片格式，請再試一次！'); };
+    im.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      if (inputEl) inputEl.value = '';
+      const msg = typeof window.t === 'function' ? window.t('edit.photoDecodeError') : '❌ 無法讀取此相片格式，請再試一次！';
+      if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4000);
+      else alert(msg);
+    };
     im.src = objUrl;
   },
 
   async startLiveCamera() {
-    if (!navigator.mediaDevices?.getUserMedia) return document.getElementById('pcScanCamInput')?.click();
+    if (!navigator.mediaDevices?.getUserMedia) return this.triggerSystemCameraScan();
     this.stopLiveCamera();
     const reqSeq = this._liveCamReqSeq;
     const isStale = () => {
       const m = document.getElementById('pcScanModal');
       return reqSeq !== this._liveCamReqSeq || !m || m.classList.contains('hidden');
     };
+    const tiers = [
+      { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+      { video: { facingMode: { ideal: 'environment' } }, audio: false },
+      { video: true, audio: false }
+    ];
     let stream = null;
+    let lastErr = null;
+    for (let i = 0; i < tiers.length; i++) {
+      if (isStale()) return;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(tiers[i]);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!/OverconstrainedError|ConstraintNotSatisfiedError|TypeError/i.test(String(err?.name || ''))) {
+          break;
+        }
+      }
+    }
+    if (!stream || lastErr) {
+      if (!isStale()) {
+        const msg = typeof window.t === 'function'
+          ? window.t('edit.camPermDeniedToast')
+          : '⚠️ 未取得相機權限，請於瀏覽器設定允許相機，或改用「🖼️ 相簿選相」。';
+        if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4500);
+        else alert(msg);
+      }
+      return;
+    }
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: false
-      });
       if (isStale()) {
         try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
         return;
@@ -2587,7 +2683,11 @@ Object.assign(PCApp, {
         if (vid && vid.srcObject === stream) vid.srcObject = null;
       }
       if (!isStale()) {
-        document.getElementById('pcScanCamInput')?.click();
+        const msg = typeof window.t === 'function'
+          ? window.t('edit.camPermDeniedToast')
+          : '⚠️ 無法啟動鏡頭畫面，請檢查相機權限或改用「🖼️ 相簿選相」。';
+        if (typeof window.showChekiToast === 'function') window.showChekiToast(msg, 4500);
+        else alert(msg);
       }
     }
   },

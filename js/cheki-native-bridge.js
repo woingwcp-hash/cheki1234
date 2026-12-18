@@ -242,8 +242,67 @@
     }
   }
 
+  let appRestoredListenerBound = false;
+
+  async function captureCameraPhoto(context = 'cheki') {
+    if (!isNative()) return false;
+    const Camera = window.Capacitor?.Plugins?.Camera;
+    if (!Camera || typeof Camera.getPhoto !== 'function') return false;
+    try {
+      const photo = await Camera.getPhoto({
+        source: 'CAMERA',
+        resultType: 'dataUrl',
+        quality: 92,
+        width: 2048,
+        correctOrientation: true,
+        saveToGallery: false,
+      });
+      if (photo && photo.dataUrl) {
+        if (typeof window.clearPendingCameraDraft === 'function') {
+          window.clearPendingCameraDraft();
+        }
+        if (context === 'pc') {
+          window.PCApp?.loadDataUrlToScanner?.(photo.dataUrl);
+        } else if (typeof window.compressAndSetImage === 'function') {
+          window.compressAndSetImage(photo.dataUrl, true);
+        }
+        return true;
+      }
+      return false;
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (/cancel|abort|dismiss/i.test(msg)) {
+        if (typeof window.clearPendingCameraDraft === 'function') {
+          window.clearPendingCameraDraft();
+        }
+        return true;
+      }
+      console.warn('[ChekiNative] captureCameraPhoto error:', err);
+      return false;
+    }
+  }
+
+  function setupAppRestoredListener() {
+    if (appRestoredListenerBound || !isNative()) return;
+    const AppPlugin = window.Capacitor?.Plugins?.App;
+    if (!AppPlugin || typeof AppPlugin.addListener !== 'function') return;
+    appRestoredListenerBound = true;
+    AppPlugin.addListener('appRestoredResult', (event) => {
+      if (event?.pluginId === 'Camera' && event?.success && event?.data?.dataUrl) {
+        window.__chekiRestoredCameraPhoto = event.data.dataUrl;
+        if (typeof window.restorePendingCameraDraftIfAny === 'function') {
+          window.restorePendingCameraDraftIfAny();
+        }
+        if (window.PCApp && typeof window.PCApp.restorePendingCameraSession === 'function') {
+          window.PCApp.restorePendingCameraSession();
+        }
+      }
+    });
+  }
+
   function init() {
     setupBackButtonHandler();
+    setupAppRestoredListener();
     applyNativeFeatureGates();
     if (typeof document !== 'undefined' && document.body && typeof document.body.getAttribute === 'function') {
       syncStatusBarTheme(document.body.getAttribute('data-dark') === 'true');
@@ -254,6 +313,8 @@
     isNative,
     isNativeAndroid,
     exportOrShareFile,
+    captureCameraPhoto,
+    setupAppRestoredListener,
     handleHardwareBack,
     setupBackButtonHandler,
     syncStatusBarTheme,
