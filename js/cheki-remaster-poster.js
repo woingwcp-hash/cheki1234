@@ -2103,8 +2103,22 @@
         #binderGrid.cols-4-mode > div .mt-1 p:not(:first-child) { display: none; }
 
         /* 桌布省記憶體模式：關閉 285 張相同時開啟 3D 雙面圖層，避免手機 Chrome 爆 VRAM 破圖 */
+        #deskCanvas {
+          contain: layout paint;
+        }
+        #deskCardsLayer {
+          contain: layout style;
+        }
         #deskCardsLayer .desk-card-node {
           perspective: none !important;
+          contain: layout style;
+        }
+        #deskCardsLayer.desk-dense-mode .desk-card-img,
+        #deskCardsLayer.desk-dense-mode .desk-card-back {
+          box-shadow: 0 2px 5px rgba(0, 0, 0, 0.24) !important;
+        }
+        #deskCanvas.desk-interacting .desk-card-node {
+          pointer-events: none;
         }
         #deskCardsLayer .desk-flip-inner {
           transform-style: flat !important;
@@ -2142,23 +2156,28 @@
 
       el.addEventListener('pointerdown', (e) => {
         if (typeof isDeskGlobalPinching !== 'undefined' && isDeskGlobalPinching) return;
+        const activeCard = el._deskCard || card;
+        if (!activeCard) return;
         e.stopPropagation();
         if (typeof autoCollapseSearchOnDeskTouch === 'function') autoCollapseSearchOnDeskTouch();
-        if (typeof bringCardToFront === 'function') bringCardToFront(card, el);
+        if (typeof bringCardToFront === 'function') bringCardToFront(activeCard, el);
         isDragging = true;
+        window._deskDraggingCardId = activeCard.id;
         movedDistance = 0;
         curDx = 0;
         curDy = 0;
         startX = e.clientX;
         startY = e.clientY;
-        initialLeft = card.deskX || 0;
-        initialTop = card.deskY || 0;
+        initialLeft = activeCard.deskX || 0;
+        initialTop = activeCard.deskY || 0;
         el.style.willChange = 'transform';
         try { el.setPointerCapture(e.pointerId); } catch (_) {}
       });
 
       el.addEventListener('pointermove', (e) => {
         if (!isDragging || (typeof isDeskGlobalPinching !== 'undefined' && isDeskGlobalPinching)) return;
+        const activeCard = el._deskCard || card;
+        if (!activeCard) return;
         const zoomRatio = ((deskBgConfig && deskBgConfig.zoom) || 100) / 100;
         curDx = (e.clientX - startX) / zoomRatio;
         curDy = (e.clientY - startY) / zoomRatio;
@@ -2168,8 +2187,9 @@
           rafId = requestAnimationFrame(() => {
             rafId = null;
             if (!isDragging) return;
-            const sc = card.deskScale || ((deskBgConfig.defaultCardScale || 100) / 100);
-            const rot = card.deskRot || 0;
+            const cNow = el._deskCard || activeCard;
+            const sc = cNow.deskScale || ((deskBgConfig.defaultCardScale || 100) / 100);
+            const rot = cNow.deskRot || 0;
             el.style.transform = `translate3d(${Math.round(curDx)}px, ${Math.round(curDy)}px, 0) rotate(${rot}deg) scale(${sc})`;
           });
         }
@@ -2177,26 +2197,32 @@
 
       const finishPointerDrag = (e) => {
         if (!isDragging) return;
+        const activeCard = el._deskCard || card;
         isDragging = false;
+        window._deskDraggingCardId = null;
         if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
         el.style.willChange = 'auto';
         try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+        if (!activeCard) return;
 
-        const sc = card.deskScale || ((deskBgConfig.defaultCardScale || 100) / 100);
-        const rot = card.deskRot || 0;
+        const sc = activeCard.deskScale || ((deskBgConfig.defaultCardScale || 100) / 100);
+        const rot = activeCard.deskRot || 0;
 
         if (movedDistance > 4) {
-          card.deskX = Math.round(initialLeft + curDx);
-          card.deskY = Math.round(initialTop + curDy);
-          el.style.left = `${card.deskX}px`;
-          el.style.top = `${card.deskY}px`;
+          activeCard.deskX = Math.round(initialLeft + curDx);
+          activeCard.deskY = Math.round(initialTop + curDy);
+          el.style.left = `${activeCard.deskX}px`;
+          el.style.top = `${activeCard.deskY}px`;
           el.style.transform = `rotate(${rot}deg) scale(${sc})`;
         } else if (movedDistance < 6 && !(typeof isDeskGlobalPinching !== 'undefined' && isDeskGlobalPinching)) {
-          card.deskFlipped = !card.deskFlipped;
+          activeCard.deskFlipped = !activeCard.deskFlipped;
+          if (activeCard.deskFlipped && typeof window.ensureDeskCardBackFace === 'function') {
+            window.ensureDeskCardBackFace(el, activeCard);
+          }
           const inner = el.querySelector('.desk-flip-inner');
-          if (inner) inner.classList.toggle('rotate-y-180', card.deskFlipped);
+          if (inner) inner.classList.toggle('rotate-y-180', activeCard.deskFlipped);
         }
-        saveCardToDB(card);
+        saveCardToDB(activeCard);
       };
 
       el.addEventListener('pointerup', finishPointerDrag);

@@ -245,7 +245,10 @@
       panX: 0,
       panY: 0,
       dim: 0,
-      defaultCardScale: 100
+      defaultCardScale: 100,
+      deskLimit: 'auto',
+      deskAlbumFilter: 'ALL',
+      deskFavOnly: false
     };
 
     // 📍 地圖標示狀態與預設熱門應援場地座標庫
@@ -568,14 +571,17 @@
           if (matchedAll.length === 0) {
             strip.innerHTML = `<p class="text-[11px] text-zinc-400 font-bold py-1 px-1">沒有找到符合「${escHtml(q)}」的拍立得</p>`;
           } else {
-            strip.innerHTML = matchedAll.map(c => `
+            strip.innerHTML = matchedAll.slice(0, 60).map(c => {
+              const thumbSrc = (typeof window.getChekiThumbDisplayUrl === 'function' && window.getChekiThumbDisplayUrl(c)) || c.image;
+              return `
               <div onclick="openInspectModal(${Number(c.id) || 0})" class="shrink-0 w-12 flex flex-col items-center cursor-pointer group">
                 <div class="w-12 h-14 rounded-lg bg-pink-50 border border-pink-200 flex items-center justify-center overflow-hidden p-0.5">
-                  <img src="${escHtml(c.image)}" draggable="false" class="max-h-full max-w-full object-contain rounded pointer-events-none">
+                  <img src="${escHtml(thumbSrc)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain rounded pointer-events-none">
                 </div>
                 <span class="text-[9px] font-black truncate w-full text-center mt-0.5">${escHtml(c.member || '')}</span>
               </div>
-            `).join('');
+            `;
+            }).join('');
           }
         }
       } else if (feedbackBox) {
@@ -621,21 +627,37 @@
       if (slider) slider.value = pct;
       if (text) text.textContent = `${pct}%`;
 
-      cards.forEach(c => {
+      const cardById = new Map();
+      for (let i = 0; i < cards.length; i++) {
+        const c = cards[i];
         c.deskScale = scaleNum;
-        const node = document.querySelector(`#deskCardsLayer > div[data-id="${c.id}"]`);
-        if (node) {
-          node.style.transform = `rotate(${c.deskRot || 0}deg) scale(${scaleNum})`;
+        cardById.set(c.id, c);
+      }
+
+      const cardsLayer = document.getElementById('deskCardsLayer');
+      if (cardsLayer && cardsLayer.children) {
+        const nodes = cardsLayer.children;
+        for (let i = 0; i < nodes.length; i++) {
+          const node = nodes[i];
+          const c = node._deskCard || cardById.get(Number(node.dataset?.id));
+          if (c) {
+            node.style.transform = `rotate(${c.deskRot || 0}deg) scale(${scaleNum})`;
+          }
         }
-      });
+      }
 
       const selBadge = document.getElementById('deskSelectedScaleBadge');
       if (selBadge) selBadge.textContent = `${pct}%`;
 
-      saveDeskBgConfigToDB();
+      saveDeskBgConfigToDBDebounced(280);
+      if (typeof window.scheduleDeskViewportSync === 'function') window.scheduleDeskViewportSync();
       if (saveAllCardsTimeout) clearTimeout(saveAllCardsTimeout);
       saveAllCardsTimeout = setTimeout(async () => {
-        for (const c of cards) await saveCardToDB(c);
+        if (typeof window.saveCardsBatchToDB === 'function') {
+          await window.saveCardsBatchToDB(cards);
+        } else {
+          for (const c of cards) await saveCardToDB(c);
+        }
       }, 350);
     }
 
@@ -653,7 +675,7 @@
       const nextScale = Math.min(2.5, Math.max(0.12, Math.round(((card.deskScale || 1) + deltaScale) * 100) / 100));
       card.deskScale = nextScale;
 
-      const node = document.querySelector(`#deskCardsLayer > div[data-id="${card.id}"]`);
+      const node = _deskNodeMap.get(card.id) || document.querySelector(`#deskCardsLayer > div[data-id="${card.id}"]`);
       if (node) {
         node.style.transform = `rotate(${card.deskRot || 0}deg) scale(${nextScale})`;
       }
@@ -666,6 +688,36 @@
     // 🖼️ 桌布自訂相片背景 & 背景縮放平移系統
     // =========================================================================
     let isDeskGlobalPinching = false;
+    let _saveDeskBgTimer = null;
+    let _lastZoomDisplayVal = null;
+    let _deskGestureRafId = null;
+
+    function saveDeskBgConfigToDBDebounced(delay = 280) {
+      if (_saveDeskBgTimer) clearTimeout(_saveDeskBgTimer);
+      _saveDeskBgTimer = setTimeout(() => {
+        _saveDeskBgTimer = null;
+        saveDeskBgConfigToDB();
+      }, delay);
+    }
+
+    function applyDeskCardsTransformFast() {
+      const cardsLayer = document.getElementById('deskCardsLayer');
+      const chekiZoomVal = Math.round(deskBgConfig.zoom || 100);
+      const chekiZoomRatio = (deskBgConfig.zoom || 100) / 100;
+      const chekiPanX = deskBgConfig.panX || 0;
+      const chekiPanY = deskBgConfig.panY || 0;
+      if (cardsLayer) {
+        cardsLayer.style.transformOrigin = '0 0';
+        cardsLayer.style.transform = `translate3d(${chekiPanX}px, ${chekiPanY}px, 0) scale(${chekiZoomRatio})`;
+      }
+      if (chekiZoomVal !== _lastZoomDisplayVal) {
+        _lastZoomDisplayVal = chekiZoomVal;
+        const quickSlider = document.getElementById('deskBgQuickSlider');
+        const zoomText = document.getElementById('deskBgZoomValueText');
+        if (quickSlider) quickSlider.value = chekiZoomVal;
+        if (zoomText) zoomText.textContent = `${chekiZoomVal}%`;
+      }
+    }
 
   function applyDeskBgVisuals() {
     const canvas = document.getElementById('deskCanvas');
@@ -683,16 +735,8 @@
     deskThemes.forEach(t => canvas.classList.remove(t));
     currentDeskThemeIdx = deskBgConfig.themeIdx || 0;
 
-    // Cheki 圖層專用的雙指縮放與平移比例
-    const chekiZoomRatio = (deskBgConfig.zoom || 100) / 100;
-    const chekiPanX = deskBgConfig.panX || 0;
-    const chekiPanY = deskBgConfig.panY || 0;
-
-    // 1. 只讓 Cheki 卡片圖層跟隨雙指縮放與平移
-    if (cardsLayer) {
-      cardsLayer.style.transformOrigin = '0 0';
-      cardsLayer.style.transform = `translate(${chekiPanX}px, ${chekiPanY}px) scale(${chekiZoomRatio})`;
-    }
+    // 1. 只讓 Cheki 卡片圖層跟隨雙指縮放與平移（純 GPU transform）
+    applyDeskCardsTransformFast();
 
     // 2. 自訂背景圖片：獨立鎖定於桌布框內，絕對唔會跟隨 Cheki 放大縮小！
     const bgPhotoZoom = Math.max(100, deskBgConfig.bgPhotoZoom || 100);
@@ -706,7 +750,10 @@
         customLayer.classList.add('absolute', 'inset-0', 'w-full', 'h-full');
       }
       if (customImg) {
-        customImg.src = deskBgConfig.customImage;
+        if (customImg._appliedCustomBgSrc !== deskBgConfig.customImage) {
+          customImg.src = deskBgConfig.customImage;
+          customImg._appliedCustomBgSrc = deskBgConfig.customImage;
+        }
         customImg.classList.remove('object-contain');
         customImg.classList.add('w-full', 'h-full', 'object-cover');
 
@@ -723,7 +770,7 @@
         const objPosY = Math.min(100, Math.max(0, 50 - bgPhotoPanY * 0.2));
         customImg.style.objectPosition = `${objPosX}% ${objPosY}%`;
         customImg.style.transformOrigin = 'center center';
-        customImg.style.transform = `translate(${lockedBgX}px, ${lockedBgY}px) scale(${bgScale})`;
+        customImg.style.transform = `translate3d(${lockedBgX}px, ${lockedBgY}px, 0) scale(${bgScale})`;
       }
       if (dimmer) dimmer.style.backgroundColor = `rgba(0, 0, 0, ${(deskBgConfig.dim || 0) / 100})`;
       canvas.style.backgroundSize = '';
@@ -737,12 +784,9 @@
     }
 
     // 3. 更新工具列與自訂背景視窗的滑桿數值顯示
-    const chekiZoomVal = Math.round(deskBgConfig.zoom || 100);
     const cardScalePct = Math.round(deskBgConfig.defaultCardScale || 100);
     if (document.getElementById('deskAllCardsScaleSlider')) document.getElementById('deskAllCardsScaleSlider').value = cardScalePct;
     if (document.getElementById('deskAllCardsScaleText')) document.getElementById('deskAllCardsScaleText').textContent = `${cardScalePct}%`;
-    if (document.getElementById('deskBgQuickSlider')) document.getElementById('deskBgQuickSlider').value = chekiZoomVal;
-    if (document.getElementById('deskBgZoomValueText')) document.getElementById('deskBgZoomValueText').textContent = `${chekiZoomVal}%`;
 
     const modalZoomSlider = document.getElementById('modalBgZoomSlider');
     if (modalZoomSlider) {
@@ -756,26 +800,58 @@
     if (document.getElementById('modalBgDimSlider')) document.getElementById('modalBgDimSlider').value = deskBgConfig.dim || 0;
     if (document.getElementById('modalBgDimLabel')) document.getElementById('modalBgDimLabel').textContent = `${deskBgConfig.dim || 0}%`;
 
-    // 4. 綁定桌布雙指捏合與單指平移手勢（只縮放及移動 Cheki，背景保持鎖定！）
+    // 4. 綁定桌布雙指捏合與單指平移手勢（RAF 節流 + 純 GPU transform，不重繪背景！）
     if (!canvas._pinchBound) {
       canvas._pinchBound = true;
       let startDist = 0, initZoom = 100, initPanX = 0, initPanY = 0, worldMidX = 0, worldMidY = 0;
       let isBgPanning = false, bgStartX = 0, bgStartY = 0;
+      let cachedCanvasRect = null;
+      let didMarkInteracting = false;
+
+      const beginInteracting = () => {
+        if (didMarkInteracting) return;
+        didMarkInteracting = true;
+        canvas.classList.add('desk-interacting');
+        const layer = document.getElementById('deskCardsLayer');
+        if (layer) layer.style.willChange = 'transform';
+      };
+
+      const endInteracting = () => {
+        if (!didMarkInteracting) return;
+        didMarkInteracting = false;
+        canvas.classList.remove('desk-interacting');
+        const layer = document.getElementById('deskCardsLayer');
+        if (layer) layer.style.willChange = 'auto';
+      };
+
+      const scheduleTransformFrame = () => {
+        if (_deskGestureRafId != null) return;
+        const run = () => {
+          _deskGestureRafId = null;
+          applyDeskCardsTransformFast();
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          _deskGestureRafId = requestAnimationFrame(run);
+        } else {
+          run();
+        }
+      };
 
       canvas.addEventListener('touchstart', (e) => {
+        cachedCanvasRect = canvas.getBoundingClientRect();
         if (e.touches.length === 2) {
           isDeskGlobalPinching = true;
           isBgPanning = false;
+          beginInteracting();
           e.preventDefault();
           e.stopPropagation();
-          const rect = canvas.getBoundingClientRect();
           const t1 = e.touches[0], t2 = e.touches[1];
           startDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
           initZoom = deskBgConfig.zoom || 100;
           initPanX = deskBgConfig.panX || 0;
           initPanY = deskBgConfig.panY || 0;
-          const midX = ((t1.clientX + t2.clientX) / 2) - rect.left;
-          const midY = ((t1.clientY + t2.clientY) / 2) - rect.top;
+          const midX = ((t1.clientX + t2.clientX) / 2) - cachedCanvasRect.left;
+          const midY = ((t1.clientY + t2.clientY) / 2) - cachedCanvasRect.top;
           const initScale = initZoom / 100;
           worldMidX = (midX - initPanX) / initScale;
           worldMidY = (midY - initPanY) / initScale;
@@ -792,7 +868,7 @@
         if (isDeskGlobalPinching && e.touches.length === 2) {
           e.preventDefault();
           e.stopPropagation();
-          const rect = canvas.getBoundingClientRect();
+          const rect = cachedCanvasRect || canvas.getBoundingClientRect();
           const t1 = e.touches[0], t2 = e.touches[1];
           const curDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
           const newZoom = Math.min(300, Math.max(20, Math.round(initZoom * (curDist / startDist))));
@@ -803,31 +879,44 @@
           deskBgConfig.zoom = newZoom;
           deskBgConfig.panX = Math.round(curMidX - worldMidX * newScale);
           deskBgConfig.panY = Math.round(curMidY - worldMidY * newScale);
-          applyDeskBgVisuals();
+          scheduleTransformFrame();
         } else if (isBgPanning && e.touches.length === 1 && !isDeskGlobalPinching) {
           const dx = e.touches[0].clientX - bgStartX;
           const dy = e.touches[0].clientY - bgStartY;
           if (Math.hypot(dx, dy) > 4) {
+            beginInteracting();
             e.preventDefault();
             deskBgConfig.panX = Math.round(initPanX + dx);
             deskBgConfig.panY = Math.round(initPanY + dy);
-            applyDeskBgVisuals();
+            scheduleTransformFrame();
           }
         }
       }, { passive: false, capture: true });
 
       const endTouch = (e) => {
+        let shouldSync = false;
         if (!e.touches || e.touches.length < 2) {
           if (isDeskGlobalPinching) {
             setTimeout(() => { isDeskGlobalPinching = false; }, 120);
-            saveDeskBgConfigToDB();
+            shouldSync = true;
           }
         }
         if (!e.touches || e.touches.length === 0) {
           if (isBgPanning) {
             isBgPanning = false;
-            saveDeskBgConfigToDB();
+            shouldSync = true;
           }
+          cachedCanvasRect = null;
+        }
+        if (shouldSync) {
+          if (_deskGestureRafId != null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(_deskGestureRafId);
+            _deskGestureRafId = null;
+          }
+          applyDeskCardsTransformFast();
+          endInteracting();
+          if (typeof window.syncDeskViewportNow === 'function') window.syncDeskViewportNow();
+          saveDeskBgConfigToDBDebounced(150);
         }
       };
       canvas.addEventListener('touchend', endTouch, { capture: true });
@@ -842,19 +931,22 @@
       if (isModalOpen) {
         // 在「🖼️ 自訂背景」視窗內拉動滑桿：只調整背景圖片本身的放大比例（最小鎖定 100% 填滿桌布）
         deskBgConfig.bgPhotoZoom = Math.min(300, Math.max(100, Number(val) || 100));
+        applyDeskBgVisuals();
       } else {
         // 在主畫面工具列拉動：調整桌布上的 Cheki 視野縮放
         deskBgConfig.zoom = Math.min(300, Math.max(20, Number(val) || 100));
+        applyDeskCardsTransformFast();
+        if (typeof window.scheduleDeskViewportSync === 'function') window.scheduleDeskViewportSync();
       }
-      applyDeskBgVisuals();
-      saveDeskBgConfigToDB();
+      saveDeskBgConfigToDBDebounced(280);
     }
 
     function stepDeskBgZoom(delta) {
       const next = Math.min(300, Math.max(20, (deskBgConfig.zoom || 100) + delta));
       deskBgConfig.zoom = next;
-      applyDeskBgVisuals();
-      saveDeskBgConfigToDB();
+      applyDeskCardsTransformFast();
+      if (typeof window.scheduleDeskViewportSync === 'function') window.scheduleDeskViewportSync();
+      saveDeskBgConfigToDBDebounced(280);
     }
 
     function onDeskBgPanChange() {
@@ -863,13 +955,13 @@
       deskBgConfig.bgPhotoPanX = px;
       deskBgConfig.bgPhotoPanY = py;
       applyDeskBgVisuals();
-      saveDeskBgConfigToDB();
+      saveDeskBgConfigToDBDebounced(280);
     }
 
     function onDeskBgDimChange(val) {
       deskBgConfig.dim = Number(val) || 0;
       applyDeskBgVisuals();
-      saveDeskBgConfigToDB();
+      saveDeskBgConfigToDBDebounced(280);
     }
 
     function resetDeskBgTransform() {
@@ -879,13 +971,15 @@
         deskBgConfig.bgPhotoZoom = 100;
         deskBgConfig.bgPhotoPanX = 0;
         deskBgConfig.bgPhotoPanY = 0;
+        applyDeskBgVisuals();
       } else {
         deskBgConfig.zoom = 100;
         deskBgConfig.panX = 0;
         deskBgConfig.panY = 0;
+        applyDeskCardsTransformFast();
+        if (typeof window.scheduleDeskViewportSync === 'function') window.scheduleDeskViewportSync();
       }
-      applyDeskBgVisuals();
-      saveDeskBgConfigToDB();
+      saveDeskBgConfigToDBDebounced(200);
     }
 
     function handleDeskCustomBgUpload(e) {
@@ -983,11 +1077,14 @@
         if (cards.length === 0) {
           box.innerHTML = `<div class="col-span-4 text-center py-4 text-xs text-zinc-400 font-bold">目前尚無已儲存的 Cheki</div>`;
         } else {
-          box.innerHTML = cards.map(c => `
+          box.innerHTML = cards.map(c => {
+            const thumbSrc = (typeof window.getChekiThumbDisplayUrl === 'function' && window.getChekiThumbDisplayUrl(c)) || c.image;
+            return `
             <div onclick="setExistingChekiAsDeskBg(${Number(c.id) || 0})" class="cursor-pointer rounded-lg border-2 border-transparent hover:border-cheki-accent bg-white p-1 flex items-center justify-center aspect-[3/4]">
-              <img src="${escHtml(c.image)}" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
+              <img src="${escHtml(thumbSrc)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
             </div>
-          `).join('');
+          `;
+          }).join('');
         }
       }
     }
@@ -1361,15 +1458,20 @@
           const cardReq = tx.objectStore('cards').getAll();
           const albumReq = tx.objectStore('meta').get('albums');
           const deskBgReq = tx.objectStore('meta').get('deskBgConfig');
+          const thumbsReq = tx.objectStore('meta').get('chekiThumbsMap');
+          const thumbSigReq = tx.objectStore('meta').get('chekiThumbSigMap');
           cardReq.onerror = () => fail(cardReq.error || tx.error);
           albumReq.onerror = () => fail(albumReq.error || tx.error);
           deskBgReq.onerror = () => fail(deskBgReq.error || tx.error);
+          thumbsReq.onerror = () => {};
+          thumbSigReq.onerror = () => {};
           tx.onerror = () => fail(tx.error || new Error('讀取本機資料庫失敗'));
           tx.onabort = () => fail(tx.error || new Error('讀取本機資料庫已中止'));
           tx.oncomplete = () => {
             if (settled) return;
             settled = true;
             cards = (cardReq.result || []).sort((a, b) => b.createdAt - a.createdAt);
+            _deskMaxZ = 0;
             if (albumReq.result && Array.isArray(albumReq.result.value) && albumReq.result.value.length > 0) {
               albums = albumReq.result.value;
             }
@@ -1381,6 +1483,9 @@
                 if (a && !albums.includes(a)) albums.push(a);
               });
             });
+            if (typeof window.hydrateChekiThumbsFromDB === 'function') {
+              window.hydrateChekiThumbsFromDB(thumbsReq.result?.value, thumbSigReq.result?.value);
+            }
             applyDeskBgVisuals();
             updateHeaderStats();
             renderCurrentTab();
@@ -1405,6 +1510,9 @@
     }
 
     function deleteCardFromDB(id, opts = {}) {
+      if (typeof window.revokeChekiThumbBlob === 'function') {
+        window.revokeChekiThumbBlob(id);
+      }
       return window.runMainDbTx('cards', 'readwrite', (tx) => {
         tx.objectStore('cards').delete(id);
       }, { actionLabel: '刪除拍立得', strict: Boolean(opts && opts.strict) });
@@ -1481,6 +1589,9 @@
 
     // --- Tab Switching ---
     function switchTab(tab) {
+      if (tab !== 'desk' && typeof cancelDeskProgressiveRender === 'function') {
+        cancelDeskProgressiveRender();
+      }
       currentTab = tab;
       ['albums', 'binder', 'calendar', 'stats', 'desk'].forEach(t => {
         document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== tab);
@@ -2068,19 +2179,537 @@
       switchTab('binder');
     }
 
-    // --- TAB 5: DESK ---
+    // --- TAB 5: DESK (High-Performance Virtualized & Progressive Desk Engine) ---
+    const DESK_AUTO_LIMIT = 50;
+    const DESK_SYNC_BATCH = 24;
+    const DESK_CHUNK_SIZE = 20;
+    const DESK_FRAME_BUDGET_MS = 6;
+    const _deskNodeMap = new Map();
+    let _deskRenderToken = 0;
+    let _deskRenderRafId = null;
+    let _deskViewportSyncTimer = null;
+    let _deskActiveDisplayCards = [];
+    let _deskActiveMatchedCount = 0;
+    let _deskMaxZ = 0;
+    const _pendingLandscapeSaveSet = new Set();
+    let _pendingLandscapeSaveTimer = null;
+
+    function cancelDeskProgressiveRender() {
+      _deskRenderToken++;
+      if (_deskRenderRafId != null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(_deskRenderRafId);
+      }
+      _deskRenderRafId = null;
+    }
+
+    function getDeskPlaceholderSvg(isLandscape) {
+      return isLandscape
+        ? 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2086%2054%22%3E%3Crect%20width%3D%2286%22%20height%3D%2254%22%20rx%3D%224%22%20fill%3D%22%23FFF5F7%22%20stroke%3D%22%23FBCFE8%22%20stroke-width%3D%222%22%2F%3E%3C%2Fsvg%3E'
+        : 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2054%2086%22%3E%3Crect%20width%3D%2254%22%20height%3D%2286%22%20rx%3D%224%22%20fill%3D%22%23FFF5F7%22%20stroke%3D%22%23FBCFE8%22%20stroke-width%3D%222%22%2F%3E%3C%2Fsvg%3E';
+    }
+
+    function getDeskImgSig(card) {
+      const s = card && typeof card.image === 'string' ? card.image : '';
+      return s ? `${s.length}_${s.slice(-24)}` : '';
+    }
+
+    function getDeskBackSig(card) {
+      if (!card) return '';
+      return `${card.member || ''}\u0001${card.date || ''}\u0001${card.locationName || ''}\u0001${card.note || ''}\u0001${card.backColor || '#60A5FA'}`;
+    }
+
+    function buildDeskBackFaceHtml(card) {
+      const backText = (card.note && card.note.trim()) ? card.note : `${card.member || 'Cheki'}`;
+      return `
+        <div class="text-[9px] font-bold opacity-85 w-full flex justify-between gap-1">
+          <span>${escHtml(card.date || '')}</span>
+          <span class="truncate">${card.locationName ? `📍${escHtml(card.locationName)}` : ''}</span>
+        </div>
+        <div class="font-marker font-bold text-sm leading-snug line-clamp-4 break-words my-auto px-1">${escHtml(backText)}</div>
+        <div class="text-[10px] font-black opacity-90 w-full text-right">${escHtml(card.member || '')}</div>
+      `;
+    }
+
+    window.ensureDeskCardBackFace = function(el, card) {
+      if (!el || !card) return;
+      const backEl = el.querySelector('.desk-card-back');
+      if (!backEl) return;
+      if (backEl.dataset && backEl.dataset.backBuilt === '1') return;
+      const backColor = card.backColor || '#60A5FA';
+      const textColor = getContrastTextColor(backColor);
+      backEl.style.backgroundColor = backColor;
+      backEl.style.color = textColor;
+      backEl.innerHTML = buildDeskBackFaceHtml(card);
+      if (backEl.dataset) backEl.dataset.backBuilt = '1';
+    };
+
+    function scheduleLandscapeBatchSave(card) {
+      if (!card || card.id == null) return;
+      if (typeof window.saveCardsBatchToDB !== 'function') {
+        saveCardToDB(card);
+        return;
+      }
+      _pendingLandscapeSaveSet.add(card);
+      if (_pendingLandscapeSaveTimer) clearTimeout(_pendingLandscapeSaveTimer);
+      _pendingLandscapeSaveTimer = setTimeout(() => {
+        _pendingLandscapeSaveTimer = null;
+        if (_pendingLandscapeSaveSet.size === 0) return;
+        const batch = [..._pendingLandscapeSaveSet];
+        _pendingLandscapeSaveSet.clear();
+        window.saveCardsBatchToDB(batch);
+      }, 400);
+    }
+
+    function getDeskFilteredAndLimitedCards() {
+      const q = (document.getElementById('searchInput')?.value || '').trim();
+      const albFilter = deskBgConfig.deskAlbumFilter || 'ALL';
+      const favOnly = Boolean(deskBgConfig.deskFavOnly);
+
+      const pool = cards.filter(c => {
+        if (q && !cardMatchesSearchQuery(c, q)) return false;
+        if (albFilter !== 'ALL' && !cardBelongsToAlbum(c, albFilter)) return false;
+        if (favOnly && !c.fav) return false;
+        return true;
+      });
+      const matchedCount = pool.length;
+
+      let effectiveLimit = 'all';
+      let displayCards = pool;
+      if (!q && deskBgConfig.deskLimit !== 'all') {
+        const rawLimit = (!deskBgConfig.deskLimit || deskBgConfig.deskLimit === 'auto')
+          ? DESK_AUTO_LIMIT
+          : (Number(deskBgConfig.deskLimit) || DESK_AUTO_LIMIT);
+        effectiveLimit = rawLimit;
+        if (pool.length > rawLimit) {
+          const prioritized = [...pool].sort((a, b) =>
+            ((b.deskZ || 0) - (a.deskZ || 0)) || ((b.createdAt || 0) - (a.createdAt || 0))
+          );
+          displayCards = prioritized.slice(0, rawLimit);
+          if (selectedDeskCardId != null && !displayCards.some(c => c.id === selectedDeskCardId)) {
+            const selCard = pool.find(c => c.id === selectedDeskCardId);
+            if (selCard && displayCards.length > 0) {
+              displayCards[displayCards.length - 1] = selCard;
+            }
+          }
+        }
+      }
+
+      return { displayCards, matchedCount, effectiveLimit };
+    }
+
+    window.updateDeskPerfFilterBarVisibility = function() {
+      const bar = document.getElementById('deskPerfFilterBar');
+      if (!bar) return false;
+      const albFilter = deskBgConfig.deskAlbumFilter || 'ALL';
+      const favOnly = Boolean(deskBgConfig.deskFavOnly);
+      const shouldShow = cards.length > 0 && (
+        _deskActiveMatchedCount > DESK_AUTO_LIMIT ||
+        albFilter !== 'ALL' ||
+        favOnly ||
+        !window.deskToolsCollapsed
+      );
+      bar.classList.toggle('hidden', !shouldShow);
+      return shouldShow;
+    };
+
+    function updateDeskPerfFilterBar(shownCount, matchedCount) {
+      const bar = document.getElementById('deskPerfFilterBar');
+      if (!bar) return;
+      _deskActiveMatchedCount = matchedCount;
+      const shouldShow = window.updateDeskPerfFilterBarVisibility();
+      if (window.deskToolsCollapsed) {
+        const cv = document.getElementById('deskCanvas');
+        if (cv) cv.style.height = shouldShow ? '70vh' : '76vh';
+      }
+      if (!shouldShow) return;
+
+      const curLimit = (!deskBgConfig.deskLimit || deskBgConfig.deskLimit === 'auto') ? DESK_AUTO_LIMIT : deskBgConfig.deskLimit;
+      const albFilter = deskBgConfig.deskAlbumFilter || 'ALL';
+      const favOnly = Boolean(deskBgConfig.deskFavOnly);
+      const langKey = typeof window.ChekiI18n?.getLang === 'function' ? window.ChekiI18n.getLang() : 'zh-Hant';
+      const albumList = Array.isArray(albums) ? albums : [];
+      const sig = `${langKey}|${shownCount}|${matchedCount}|${curLimit}|${albFilter}|${favOnly ? 1 : 0}|${albumList.join('\u0001')}`;
+      if (bar._lastSig === sig) return;
+      const selEl = document.getElementById('deskAlbumFilterSelect');
+      if (selEl && typeof document !== 'undefined' && document.activeElement === selEl) return;
+      bar._lastSig = sig;
+
+      const tr = (k, fb, vars) => (typeof window.t === 'function' ? window.t(k, vars) : fb);
+      const is50 = String(curLimit) === '50';
+      const is100 = String(curLimit) === '100';
+      const isAll = String(curLimit) === 'all';
+
+      const statusLabel = tr('desk.perfShowing', `⚡ 顯示 ${shownCount}/${matchedCount} 張`, { shown: shownCount, total: matchedCount });
+      const btnCls = (active, offCls = 'bg-white text-zinc-700') =>
+        `px-2 py-0.5 rounded-full text-[10px] font-black border border-cheki-dark shrink-0 active:scale-95 transition ${active ? 'bg-cheki-accent text-white' : offCls}`;
+
+      bar.innerHTML = `
+        <span class="px-2 py-0.5 rounded-full bg-zinc-100 border border-zinc-300 text-[10px] font-black text-zinc-700 shrink-0 whitespace-nowrap">${escHtml(statusLabel)}</span>
+        <button type="button" onclick="setDeskDisplayLimit(50)" class="${btnCls(is50)}">${escHtml(tr('desk.limit50', '⚡ 50張'))}</button>
+        <button type="button" onclick="setDeskDisplayLimit(100)" class="${btnCls(is100)}">${escHtml(tr('desk.limit100', '100張'))}</button>
+        <button type="button" onclick="setDeskDisplayLimit('all')" class="${btnCls(isAll)}">${escHtml(tr('desk.limitAll', '全部'))}</button>
+        <button type="button" onclick="toggleDeskFavOnly()" class="px-2 py-0.5 rounded-full text-[10px] font-black border border-cheki-dark shrink-0 active:scale-95 transition ${favOnly ? 'bg-amber-400 text-zinc-900' : 'bg-amber-200/70 text-zinc-800'}">${escHtml(tr('desk.favOnly', '⭐ 最愛'))}</button>
+        <select id="deskAlbumFilterSelect" onchange="setDeskAlbumFilter(this.value)" class="px-2 py-0.5 rounded-full bg-sky-100 border border-cheki-dark text-[10px] font-black text-zinc-800 shrink-0 max-w-[130px] outline-none">
+          <option value="ALL"${albFilter === 'ALL' ? ' selected' : ''}>${escHtml(tr('desk.allAlbums', '📁 全部相簿'))}</option>
+          ${albumList.map(a => `<option value="${escHtml(a)}"${albFilter === a ? ' selected' : ''}>${escHtml(a)}</option>`).join('')}
+        </select>
+      `;
+    }
+
+    window.setDeskDisplayLimit = function(limitVal) {
+      deskBgConfig.deskLimit = (limitVal === 'all' || limitVal === 'auto') ? limitVal : (Number(limitVal) || DESK_AUTO_LIMIT);
+      if (typeof saveDeskBgConfigToDBDebounced === 'function') saveDeskBgConfigToDBDebounced(200);
+      else saveDeskBgConfigToDB();
+      renderDesk();
+    };
+
+    window.setDeskAlbumFilter = function(alb) {
+      deskBgConfig.deskAlbumFilter = alb || 'ALL';
+      if (typeof saveDeskBgConfigToDBDebounced === 'function') saveDeskBgConfigToDBDebounced(200);
+      else saveDeskBgConfigToDB();
+      renderDesk();
+    };
+
+    window.toggleDeskFavOnly = function() {
+      deskBgConfig.deskFavOnly = !deskBgConfig.deskFavOnly;
+      if (typeof saveDeskBgConfigToDBDebounced === 'function') saveDeskBgConfigToDBDebounced(200);
+      else saveDeskBgConfigToDB();
+      renderDesk();
+    };
+
+    function computeDeskVisibleCards(displayCards, cw, ch) {
+      if (displayCards.length <= DESK_SYNC_BATCH) return displayCards;
+      const defaultScale = (deskBgConfig.defaultCardScale || 100) / 100;
+      const zoomRatio = Math.max(0.12, (deskBgConfig.zoom || 100) / 100);
+      const overscan = 160 / zoomRatio;
+      const viewLeft = -(deskBgConfig.panX || 0) / zoomRatio - overscan;
+      const viewTop = -(deskBgConfig.panY || 0) / zoomRatio - overscan;
+      const viewRight = viewLeft + (cw / zoomRatio) + (overscan * 2);
+      const viewBottom = viewTop + (ch / zoomRatio) + (overscan * 2);
+      const dragId = typeof window !== 'undefined' ? window._deskDraggingCardId : null;
+
+      return displayCards.filter(card => {
+        if (card.id === selectedDeskCardId || card.id === dragId) return true;
+        const sc = card.deskScale || defaultScale;
+        const w = getDeskCardBaseWidth(card) * sc;
+        const h = getDeskCardBaseHeight(card) * sc;
+        const pad = Math.max(w, h) * 0.28;
+        const x = card.deskX || 0;
+        const y = card.deskY || 0;
+        return (x + w + pad >= viewLeft) && (x - pad <= viewRight) && (y + h + pad >= viewTop) && (y - pad <= viewBottom);
+      });
+    }
+
+    function createDeskCardNode(card, defaultScale, pendingThumbIds) {
+      const curScale = card.deskScale || defaultScale;
+      const baseW = getDeskCardBaseWidth(card);
+      const el = document.createElement('div');
+      el.dataset.id = card.id;
+      el.dataset.landscape = card.isLandscape ? '1' : '0';
+      el._deskCard = card;
+      el.className = `desk-card-node absolute perspective-1000 select-none touch-none cursor-grab origin-top-left ${selectedDeskCardId === card.id ? 'desk-card-selected' : ''}`;
+      el.style.width = `${baseW}px`;
+      el.style.left = `${card.deskX}px`;
+      el.style.top = `${card.deskY}px`;
+      el.style.zIndex = card.deskZ || 1;
+      el.style.transform = `rotate(${card.deskRot || 0}deg) scale(${curScale})`;
+
+      const displayUrl = typeof window.getChekiThumbDisplayUrl === 'function'
+        ? window.getChekiThumbDisplayUrl(card)
+        : (card.image || '');
+      const isPending = displayUrl === null;
+      const initialSrc = isPending ? getDeskPlaceholderSvg(card.isLandscape) : displayUrl;
+      if (isPending && pendingThumbIds) pendingThumbIds.push(card.id);
+
+      const backColor = card.backColor || '#60A5FA';
+      const textColor = getContrastTextColor(backColor);
+      const isFlipped = Boolean(card.deskFlipped);
+
+      el.innerHTML = `
+        <div class="desk-flip-inner transform-style-3d relative w-full ${isFlipped ? 'rotate-y-180' : ''}">
+          <div class="backface-hidden w-full">
+            <img src="${escHtml(initialSrc)}"${isPending ? ' data-thumb-pending="1"' : ''} loading="lazy" decoding="async" draggable="false" class="desk-card-img w-full h-auto block rounded-lg shadow-xl pointer-events-none">
+          </div>
+          <div class="desk-card-back backface-hidden rotate-y-180 absolute inset-0 rounded-xl shadow-xl p-3 flex flex-col justify-between items-center text-center pointer-events-none border border-white/40" data-back-built="${isFlipped ? '1' : '0'}"${isFlipped ? ` style="background-color: ${escHtml(backColor)}; color: ${escHtml(textColor)};"` : ''}>${isFlipped ? buildDeskBackFaceHtml(card) : ''}</div>
+        </div>
+      `;
+
+      el._deskImgSig = getDeskImgSig(card);
+      el._deskBackSig = getDeskBackSig(card);
+
+      const imgEl = el.querySelector('.desk-card-img');
+      if (imgEl) {
+        const syncDeskCardAspect = () => {
+          const activeCard = el._deskCard || card;
+          if (!activeCard || !imgEl.naturalWidth || !imgEl.naturalHeight) return;
+          if (imgEl.dataset && imgEl.dataset.thumbPending === '1') return;
+          if (typeof imgEl.getAttribute === 'function' && imgEl.getAttribute('data-thumb-pending') === '1') return;
+          const rawRatio = imgEl.naturalWidth / imgEl.naturalHeight;
+          const clampedRatio = Math.min(1.85, Math.max(0.55, rawRatio));
+          el.style.setProperty('--desk-card-ratio', clampedRatio.toFixed(4));
+          const isLand = imgEl.naturalWidth > imgEl.naturalHeight * 1.05;
+          el.dataset.landscape = isLand ? '1' : '0';
+          if (activeCard.isLandscape !== isLand) {
+            activeCard.isLandscape = isLand;
+            el.style.width = `${getDeskCardBaseWidth(activeCard)}px`;
+            scheduleLandscapeBatchSave(activeCard);
+          }
+        };
+        imgEl.onload = syncDeskCardAspect;
+        if (imgEl.complete && imgEl.naturalWidth > 0 && !isPending) syncDeskCardAspect();
+      }
+
+      attachDeskCardInteractions(el, card);
+      return el;
+    }
+
+    function updateDeskNodeInPlace(el, card, defaultScale, pendingThumbIds) {
+      const curScale = card.deskScale || defaultScale;
+      el._deskCard = card;
+      el.dataset.landscape = card.isLandscape ? '1' : '0';
+      el.style.width = `${getDeskCardBaseWidth(card)}px`;
+      el.style.left = `${card.deskX}px`;
+      el.style.top = `${card.deskY}px`;
+      el.style.zIndex = card.deskZ || 1;
+      el.style.transform = `rotate(${card.deskRot || 0}deg) scale(${curScale})`;
+      el.classList.toggle('desk-card-selected', selectedDeskCardId === card.id);
+
+      const inner = el.querySelector('.desk-flip-inner');
+      if (inner) inner.classList.toggle('rotate-y-180', Boolean(card.deskFlipped));
+
+      const imgSig = getDeskImgSig(card);
+      const imgEl = el.querySelector('.desk-card-img');
+      if (imgEl && (el._deskImgSig !== imgSig || (imgEl.dataset && imgEl.dataset.thumbPending === '1'))) {
+        const displayUrl = typeof window.getChekiThumbDisplayUrl === 'function'
+          ? window.getChekiThumbDisplayUrl(card)
+          : (card.image || '');
+        if (displayUrl !== null) {
+          if (imgEl.src !== displayUrl) imgEl.src = displayUrl;
+          if (imgEl.dataset) delete imgEl.dataset.thumbPending;
+          if (typeof imgEl.removeAttribute === 'function') imgEl.removeAttribute('data-thumb-pending');
+        } else {
+          if (imgEl.dataset) imgEl.dataset.thumbPending = '1';
+          if (typeof imgEl.setAttribute === 'function') imgEl.setAttribute('data-thumb-pending', '1');
+          imgEl.src = getDeskPlaceholderSvg(card.isLandscape);
+          if (pendingThumbIds) pendingThumbIds.push(card.id);
+        }
+        el._deskImgSig = imgSig;
+      }
+
+      const backSig = getDeskBackSig(card);
+      if (el._deskBackSig !== backSig) {
+        const backEl = el.querySelector('.desk-card-back');
+        if (backEl) {
+          if (backEl.dataset) backEl.dataset.backBuilt = '0';
+          backEl.innerHTML = '';
+        }
+        el._deskBackSig = backSig;
+      }
+      if (card.deskFlipped) {
+        window.ensureDeskCardBackFace(el, card);
+      }
+    }
+
+    function mountOrUpdateDeskCards(visibleCards, displayCardsCount, defaultScale) {
+      const cardsLayer = document.getElementById('deskCardsLayer');
+      if (!cardsLayer) return;
+
+      cardsLayer.classList.toggle('desk-dense-mode', displayCardsCount > 30);
+      cancelDeskProgressiveRender();
+      const token = _deskRenderToken;
+
+      if (cardsLayer.children.length === 0 && _deskNodeMap.size > 0) {
+        _deskNodeMap.clear();
+      }
+
+      const visibleIdSet = new Set();
+      for (let i = 0; i < visibleCards.length; i++) {
+        visibleIdSet.add(visibleCards[i].id);
+      }
+      const dragId = typeof window !== 'undefined' ? window._deskDraggingCardId : null;
+      for (const [id, node] of _deskNodeMap.entries()) {
+        if (!visibleIdSet.has(id) && id !== dragId) {
+          if (typeof node.remove === 'function') node.remove();
+          _deskNodeMap.delete(id);
+        }
+      }
+
+      const toMount = [];
+      const pendingThumbIds = [];
+      for (let i = 0; i < visibleCards.length; i++) {
+        const card = visibleCards[i];
+        const existing = _deskNodeMap.get(card.id);
+        if (existing) {
+          updateDeskNodeInPlace(existing, card, defaultScale, pendingThumbIds);
+        } else {
+          toMount.push(card);
+        }
+      }
+
+      toMount.sort((a, b) => (b.deskZ || 0) - (a.deskZ || 0));
+
+      const appendBatch = (batch) => {
+        if (batch.length === 0) return;
+        const frag = (typeof document.createDocumentFragment === 'function') ? document.createDocumentFragment() : null;
+        for (let i = 0; i < batch.length; i++) {
+          const card = batch[i];
+          const el = createDeskCardNode(card, defaultScale, pendingThumbIds);
+          _deskNodeMap.set(card.id, el);
+          if (frag) frag.appendChild(el);
+          else cardsLayer.appendChild(el);
+        }
+        if (frag) cardsLayer.appendChild(frag);
+      };
+
+      const syncSlice = toMount.slice(0, DESK_SYNC_BATCH);
+      appendBatch(syncSlice);
+      if (pendingThumbIds.length > 0 && typeof window.prioritizeChekiThumbGeneration === 'function') {
+        window.prioritizeChekiThumbGeneration(pendingThumbIds);
+      }
+
+      let cursor = syncSlice.length;
+      if (cursor < toMount.length && typeof requestAnimationFrame === 'function') {
+        const streamChunk = () => {
+          if (token !== _deskRenderToken || currentTab !== 'desk') return;
+          const startMs = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+            ? performance.now()
+            : Date.now();
+          const chunk = [];
+          const chunkPending = [];
+          const frag = (typeof document.createDocumentFragment === 'function') ? document.createDocumentFragment() : null;
+          while (cursor < toMount.length && chunk.length < DESK_CHUNK_SIZE) {
+            const card = toMount[cursor++];
+            if (_deskNodeMap.has(card.id)) continue;
+            const el = createDeskCardNode(card, defaultScale, chunkPending);
+            _deskNodeMap.set(card.id, el);
+            chunk.push(el);
+            if (frag) frag.appendChild(el);
+            else cardsLayer.appendChild(el);
+            const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+              ? performance.now()
+              : Date.now();
+            if (nowMs - startMs >= DESK_FRAME_BUDGET_MS) break;
+          }
+          if (frag) cardsLayer.appendChild(frag);
+          if (chunkPending.length > 0 && typeof window.prioritizeChekiThumbGeneration === 'function') {
+            window.prioritizeChekiThumbGeneration(chunkPending);
+          }
+          if (cursor < toMount.length) {
+            _deskRenderRafId = requestAnimationFrame(streamChunk);
+          } else {
+            _deskRenderRafId = null;
+          }
+        };
+        _deskRenderRafId = requestAnimationFrame(streamChunk);
+      }
+    }
+
+    window.patchDeskCardThumbInPlace = function(cardId, thumbUrl) {
+      if (cardId == null || !thumbUrl) return;
+      const el = _deskNodeMap.get(cardId);
+      if (!el) return;
+      const imgEl = el.querySelector('.desk-card-img');
+      if (!imgEl) return;
+      if (imgEl.dataset) delete imgEl.dataset.thumbPending;
+      if (typeof imgEl.removeAttribute === 'function') imgEl.removeAttribute('data-thumb-pending');
+      if (imgEl.src !== thumbUrl) imgEl.src = thumbUrl;
+      if (el._deskCard) el._deskImgSig = getDeskImgSig(el._deskCard);
+    };
+
+    window.patchAllMountedDeskThumbs = function() {
+      if (typeof window.getChekiThumbDisplayUrl !== 'function') return;
+      const pending = [];
+      for (const [id, el] of _deskNodeMap.entries()) {
+        const card = el._deskCard;
+        if (!card) continue;
+        const displayUrl = window.getChekiThumbDisplayUrl(card);
+        if (displayUrl !== null) {
+          window.patchDeskCardThumbInPlace(id, displayUrl);
+        } else {
+          pending.push(id);
+        }
+      }
+      if (pending.length > 0 && typeof window.prioritizeChekiThumbGeneration === 'function') {
+        window.prioritizeChekiThumbGeneration(pending);
+      }
+    };
+
+    window.syncDeskViewportNow = function() {
+      if (typeof currentTab !== 'undefined' && currentTab !== 'desk') return;
+      const canvas = document.getElementById('deskCanvas');
+      const cardsLayer = document.getElementById('deskCardsLayer');
+      if (!canvas || !cardsLayer) return;
+      if (!_deskActiveDisplayCards || _deskActiveDisplayCards.length === 0) return;
+      const rect = canvas.getBoundingClientRect();
+      const cw = rect.width || 360;
+      const ch = rect.height || 480;
+      const defaultScale = (deskBgConfig.defaultCardScale || 100) / 100;
+      const visible = computeDeskVisibleCards(_deskActiveDisplayCards, cw, ch);
+      mountOrUpdateDeskCards(visible, _deskActiveDisplayCards.length, defaultScale);
+    };
+
+    window.scheduleDeskViewportSync = function() {
+      if (_deskViewportSyncTimer) clearTimeout(_deskViewportSyncTimer);
+      _deskViewportSyncTimer = setTimeout(() => {
+        _deskViewportSyncTimer = null;
+        window.syncDeskViewportNow();
+      }, 90);
+    };
+
     function renderDesk() {
       applyDeskBgVisuals();
       const canvas = document.getElementById('deskCanvas');
       const cardsLayer = document.getElementById('deskCardsLayer');
       if (!canvas || !cardsLayer) return;
-      cardsLayer.innerHTML = '';
 
       const rect = canvas.getBoundingClientRect();
       const cw = rect.width || 360;
       const ch = rect.height || 480;
       const defaultScale = (deskBgConfig.defaultCardScale || 100) / 100;
 
+      const useFastEngine = (
+        typeof getDeskFilteredAndLimitedCards === 'function' &&
+        typeof mountOrUpdateDeskCards === 'function' &&
+        typeof computeDeskVisibleCards === 'function' &&
+        typeof document.createDocumentFragment === 'function'
+      );
+
+      if (useFastEngine) {
+        const res = getDeskFilteredAndLimitedCards();
+        const displayCards = res.displayCards;
+        let maxBottomY = ch;
+        let maxZ = 0;
+
+        for (let idx = 0; idx < displayCards.length; idx++) {
+          const card = displayCards[idx];
+          if (typeof card.deskX !== 'number') {
+            card.deskX = 20 + ((idx * 45) % Math.max(80, cw - 150));
+            card.deskY = 20 + ((idx * 55) % Math.max(100, ch - 190));
+            card.deskRot = (idx % 2 === 0 ? 1 : -1) * (4 + (idx * 3) % 10);
+            card.deskScale = defaultScale;
+            card.deskZ = idx + 1;
+          }
+          if (typeof card.deskFlipped !== 'boolean') card.deskFlipped = false;
+          if ((card.deskZ || 0) > maxZ) maxZ = card.deskZ || 0;
+
+          const curScale = card.deskScale || defaultScale;
+          const baseH = getDeskCardBaseHeight(card);
+          const bottomY = card.deskY + Math.round(baseH * curScale) + 20;
+          if (bottomY > maxBottomY) maxBottomY = bottomY;
+        }
+        if (maxZ > _deskMaxZ) _deskMaxZ = maxZ;
+
+        _deskActiveDisplayCards = displayCards;
+        cardsLayer.style.height = `${Math.max(ch, maxBottomY + 60)}px`;
+        updateDeskPerfFilterBar(displayCards.length, res.matchedCount);
+
+        const visibleCards = computeDeskVisibleCards(displayCards, cw, ch);
+        mountOrUpdateDeskCards(visibleCards, displayCards.length, defaultScale);
+        return;
+      }
+
+      // Standalone fallback for minimal VM environments without DocumentFragment/helpers
+      cardsLayer.innerHTML = '';
       const q = (document.getElementById('searchInput')?.value || '').trim();
       const deskCards = q ? cards.filter(c => cardMatchesSearchQuery(c, q)) : cards;
 
@@ -2121,9 +2750,9 @@
         el.innerHTML = `
           <div class="desk-flip-inner transform-style-3d relative w-full ${card.deskFlipped ? 'rotate-y-180' : ''}">
             <div class="backface-hidden w-full">
-              <img src="${escHtml(card.image)}" draggable="false" class="desk-card-img w-full h-auto block rounded-lg shadow-xl pointer-events-none">
+              <img src="${escHtml(card.image)}" loading="lazy" decoding="async" draggable="false" class="desk-card-img w-full h-auto block rounded-lg shadow-xl pointer-events-none">
             </div>
-            <div class="backface-hidden rotate-y-180 absolute inset-0 rounded-xl shadow-xl p-3 flex flex-col justify-between items-center text-center pointer-events-none border border-white/40" style="background-color: ${escHtml(backColor)}; color: ${escHtml(textColor)};">
+            <div class="desk-card-back backface-hidden rotate-y-180 absolute inset-0 rounded-xl shadow-xl p-3 flex flex-col justify-between items-center text-center pointer-events-none border border-white/40" style="background-color: ${escHtml(backColor)}; color: ${escHtml(textColor)};">
               <div class="text-[9px] font-bold opacity-85 w-full flex justify-between gap-1">
                 <span>${escHtml(card.date || '')}</span>
                 <span class="truncate">${card.locationName ? `📍${escHtml(card.locationName)}` : ''}</span>
@@ -2157,17 +2786,30 @@
 
       cardsLayer.style.height = `${Math.max(ch, maxBottomY + 60)}px`;
     }
+    renderDesk._wrappedThumbProxy = true;
+    renderDesk._wrappedAsyncDecode = true;
 
     function bringCardToFront(card, el) {
       selectedDeskCardId = card.id;
-      const maxZ = cards.reduce((m, c) => Math.max(m, c.deskZ || 1), 1);
-      card.deskZ = maxZ + 1;
+      if (!_deskMaxZ) {
+        _deskMaxZ = cards.reduce((m, c) => Math.max(m, c.deskZ || 1), 1);
+      }
+      _deskMaxZ = Math.max(_deskMaxZ, card.deskZ || 1) + 1;
+      card.deskZ = _deskMaxZ;
       el.style.zIndex = card.deskZ;
 
-      document.querySelectorAll('#deskCardsLayer > .desk-card-node').forEach(node => {
-        node.classList.toggle('desk-card-selected', Number(node.dataset.id) === card.id);
-      });
-      document.getElementById('deskSelectedName').textContent = card.member || '未命名';
+      const cardsLayer = document.getElementById('deskCardsLayer');
+      if (cardsLayer && typeof cardsLayer.querySelector === 'function') {
+        const prevSelected = cardsLayer.querySelector('.desk-card-selected');
+        if (prevSelected && prevSelected !== el) prevSelected.classList.remove('desk-card-selected');
+      } else {
+        document.querySelectorAll('#deskCardsLayer > .desk-card-node').forEach(node => {
+          node.classList.toggle('desk-card-selected', Number(node.dataset.id) === card.id);
+        });
+      }
+      el.classList.add('desk-card-selected');
+      const nameEl = document.getElementById('deskSelectedName');
+      if (nameEl) nameEl.textContent = card.member || '未命名';
       const selBadge = document.getElementById('deskSelectedScaleBadge');
       if (selBadge) selBadge.textContent = `${Math.round((card.deskScale || 1) * 100)}%`;
     }
@@ -2177,17 +2819,22 @@
       const card = cards.find(c => c.id === selectedDeskCardId);
       if (!card) return;
       card.deskFlipped = !card.deskFlipped;
-      const el = document.querySelector(`#deskCardsLayer > div[data-id="${card.id}"] .desk-flip-inner`);
-      if (el) el.classList.toggle('rotate-y-180', card.deskFlipped);
+      const node = _deskNodeMap.get(card.id) || document.querySelector(`#deskCardsLayer > div[data-id="${card.id}"]`);
+      if (node) {
+        if (card.deskFlipped && typeof window.ensureDeskCardBackFace === 'function') {
+          window.ensureDeskCardBackFace(node, card);
+        }
+        const el = node.querySelector('.desk-flip-inner');
+        if (el) el.classList.toggle('rotate-y-180', card.deskFlipped);
+      }
       saveCardToDB(card);
     }
 
-function scatterDeskCards() {
+    function scatterDeskCards() {
       const canvas = document.getElementById('deskCanvas');
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      const q = (document.getElementById('searchInput')?.value || '').trim();
-      const targetList = q ? cards.filter(c => cardMatchesSearchQuery(c, q)) : cards;
+      const targetList = getDeskFilteredAndLimitedCards().displayCards;
       const total = targetList.length;
       if (total === 0) return;
 
@@ -2219,6 +2866,8 @@ function scatterDeskCards() {
 
       const defaultScale = (deskBgConfig.defaultCardScale || 100) / 100;
       const pad = Math.round(10 / zoomRatio);
+      const targetIdSet = new Set(targetList.map(c => c.id));
+      const zBase = cards.reduce((m, c) => (targetIdSet.has(c.id) ? m : Math.max(m, c.deskZ || 0)), 0);
 
       targetList.forEach((card, i) => {
         const sc = card.deskScale || defaultScale;
@@ -2240,15 +2889,19 @@ function scatterDeskCards() {
         card.deskX = Math.round(Math.max(viewLeft + pad, Math.min(viewLeft + pad + usableW, rawX)));
         card.deskY = Math.round(Math.max(viewTop + pad, Math.min(viewTop + pad + usableH, rawY)));
         card.deskRot = Math.floor(Math.random() * 32) - 16;
-        card.deskZ = i + 1;
-        saveCardToDB(card);
+        card.deskZ = zBase + i + 1;
       });
+      _deskMaxZ = Math.max(_deskMaxZ, zBase + total);
+      if (typeof window.saveCardsBatchToDB === 'function') {
+        window.saveCardsBatchToDB(targetList);
+      } else {
+        targetList.forEach(card => saveCardToDB(card));
+      }
       renderDesk();
     }
 
     function neatArrangeDeskCards() {
-      const q = (document.getElementById('searchInput')?.value || '').trim();
-      const targetList = q ? cards.filter(c => cardMatchesSearchQuery(c, q)) : cards;
+      const targetList = getDeskFilteredAndLimitedCards().displayCards;
       if (targetList.length === 0) return;
 
       const canvas = document.getElementById('deskCanvas');
@@ -2269,6 +2922,9 @@ function scatterDeskCards() {
       let curY = viewTop + Math.round(12 / zoomRatio);
       let rowMaxH = 0;
 
+      const targetIdSet = new Set(targetList.map(c => c.id));
+      const zBase = cards.reduce((m, c) => (targetIdSet.has(c.id) ? m : Math.max(m, c.deskZ || 0)), 0);
+
       targetList.forEach((c, i) => {
         c.deskScale = targetScale;
         const cardW = Math.round(getDeskCardBaseWidth(c) * targetScale);
@@ -2283,12 +2939,17 @@ function scatterDeskCards() {
         c.deskX = Math.round(curX);
         c.deskY = Math.round(curY);
         c.deskRot = 0;
-        c.deskZ = i + 1;
+        c.deskZ = zBase + i + 1;
 
         curX += cardW + gap;
         if (cardH > rowMaxH) rowMaxH = cardH;
-        saveCardToDB(c);
       });
+      _deskMaxZ = Math.max(_deskMaxZ, zBase + targetList.length);
+      if (typeof window.saveCardsBatchToDB === 'function') {
+        window.saveCardsBatchToDB(targetList);
+      } else {
+        targetList.forEach(c => saveCardToDB(c));
+      }
       renderDesk();
     }
 

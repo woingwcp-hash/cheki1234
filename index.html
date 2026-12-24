@@ -315,6 +315,9 @@
         <button onclick="flipSelectedDeskCard()" class="px-2.5 py-1 rounded-full bg-white neo-btn text-xs font-black flex items-center gap-1 shrink-0">🔄 翻面</button>
       </div>
 
+      <!-- ⚡ 桌布流暢顯示與快速篩選列 -->
+      <div id="deskPerfFilterBar" class="hidden neo-box bg-white rounded-2xl px-2.5 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar"></div>
+
       <!-- 桌布畫布 (點擊桌布時如搜尋面板展開會自動收折為極簡一行，絕不遮擋！) -->
       <div id="deskCanvas" onpointerdown="autoCollapseSearchOnDeskTouch()" oncontextmenu="return false;" class="desk-dots-brown neo-box rounded-3xl relative w-full h-[64vh] overflow-y-auto overflow-x-hidden touch-pan-y">
         <!-- 自訂背景圖片與遮罩層 -->

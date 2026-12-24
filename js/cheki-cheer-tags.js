@@ -999,7 +999,10 @@ function switchCheerModalTab(mode) {
       window.addEventListener('resize', () => {
         if (resizeTimer) clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => {
-          if (currentTab === 'desk') applyDeskBgVisuals();
+          if (currentTab === 'desk') {
+            applyDeskBgVisuals();
+            if (typeof window.syncDeskViewportNow === 'function') window.syncDeskViewportNow();
+          }
         }, 150);
       });
     }
@@ -1028,9 +1031,11 @@ function switchCheerModalTab(mode) {
       });
 
       const firstToolbar = deskSec.firstElementChild;
-      // 只收起第 2 排（滑桿框）與第 3 排（單張大小框），保留第 1 排讓同一個按鈕原地切換
+      const perfBar = document.getElementById('deskPerfFilterBar');
+      // 只收起第 2 排（滑桿框）與第 3 排（單張大小框），保留第 1 排與條件式篩選列
       const allChildren = [...deskSec.children];
       allChildren.forEach(el => {
+        if (el === perfBar) return;
         if (el === firstToolbar || el === canvas) {
           el.classList.remove('hidden');
           el.style.display = '';
@@ -1039,6 +1044,10 @@ function switchCheerModalTab(mode) {
           el.style.display = window.deskToolsCollapsed ? 'none' : '';
         }
       });
+
+      if (typeof window.updateDeskPerfFilterBarVisibility === 'function') {
+        window.updateDeskPerfFilterBarVisibility();
+      }
 
       // 更新第 1 排最左邊同一粒按鈕的外觀與文字
       const toggleBtn = document.getElementById('inlineCollapseToolbarBtn');
@@ -1055,7 +1064,8 @@ function switchCheerModalTab(mode) {
       // 切換桌布高度
       canvas.classList.remove('h-[82vh]', 'h-[84vh]');
       if (window.deskToolsCollapsed) {
-        canvas.style.height = '76vh';
+        const perfBarVisible = Boolean(perfBar && !perfBar.classList.contains('hidden'));
+        canvas.style.height = perfBarVisible ? '70vh' : '76vh';
       } else {
         canvas.style.height = '';
         if (!canvas.classList.contains('h-[64vh]')) canvas.classList.add('h-[64vh]');
@@ -1063,6 +1073,9 @@ function switchCheerModalTab(mode) {
 
       if (typeof applyDeskBgVisuals === 'function') {
         applyDeskBgVisuals();
+      }
+      if (typeof window.syncDeskViewportNow === 'function') {
+        window.syncDeskViewportNow();
       }
     };
 
