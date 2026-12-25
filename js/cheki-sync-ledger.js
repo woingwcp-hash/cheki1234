@@ -355,10 +355,18 @@
         const uploadQueue = [];
         const finalPhotoIndex = {};
 
-        cards.forEach(c => {
-          if (!c || !c.id || !c.image) return;
+        for (const c of cards) {
+          if (!c || !c.id || (!c.image && !c.hasExternalImage)) continue;
           const cid = String(c.id);
-          const curSig = getCloudCardImageSig(c.image);
+          let curSig = c.cloudImageSig || (c.image ? getCloudCardImageSig(c.image) : '');
+          if (!curSig && c.hasExternalImage && typeof window.getCardFullImage === 'function') {
+            const tmpImg = await window.getCardFullImage(c, { bypassLru: true });
+            if (tmpImg) {
+              curSig = getCloudCardImageSig(tmpImg);
+              c.cloudImageSig = curSig;
+            }
+          }
+          if (!curSig) continue;
           const remote = remotePhotoMap.get(cid);
 
           if (!remote || remote.sig !== curSig) {
@@ -366,7 +374,7 @@
           } else {
             finalPhotoIndex[cid] = { fileId: remote.fileId, sig: curSig };
           }
-        });
+        }
 
         const skippedCount = cards.length - uploadQueue.length;
         let completedUploads = 0;
@@ -375,7 +383,9 @@
           setCloudProgressUI(true, `⬆️ 偵測到 ${uploadQueue.length} 張新/改動相片（跳過 ${skippedCount} 張未變動），開始上傳...`, 12);
 
           await runConcurrentTasks(uploadQueue, 3, async (task) => {
-            const imgBlob = dataUrlToBinaryBlob(task.card.image);
+            const fullImg = task.card.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(task.card, { bypassLru: true }) : '');
+            if (!fullImg) return;
+            const imgBlob = dataUrlToBinaryBlob(fullImg);
             const uploaded = await gdriveUploadMultipart({
               fileId: task.existingFileId,
               name: `cheki_${task.cid}.jpg`,
@@ -492,7 +502,7 @@
             remasterMode: c.remasterMode,
             priceAmount: (typeof c.priceAmount === 'number' && !Number.isNaN(c.priceAmount)) ? c.priceAmount : null,
             priceCurrency: (typeof c.priceAmount === 'number' && !Number.isNaN(c.priceAmount)) ? (c.priceCurrency || 'JPY') : null,
-            imageSig: pInfo.sig || getCloudCardImageSig(c.image),
+            imageSig: pInfo.sig || c.cloudImageSig || (c.image ? getCloudCardImageSig(c.image) : ''),
             driveFileId: pInfo.fileId || ''
           };
         });
@@ -662,16 +672,27 @@
           cardsMeta.forEach(meta => {
             const cid = String(meta.id);
             const local = localCardMap.get(cid);
-            const localSig = local && local.image ? getCloudCardImageSig(local.image) : '';
+            const hasLocalImg = Boolean(local && (local.image || local.hasExternalImage));
+            const localSig = local ? (local.cloudImageSig || (local.image ? getCloudCardImageSig(local.image) : '')) : '';
 
-            if (local && local.image && meta.imageSig && localSig === meta.imageSig) {
+            if (hasLocalImg && meta.imageSig && localSig === meta.imageSig) {
               const keepLocalBase = Boolean(local.baseImage && local.baseImage !== local.image);
               const merged = {
                 ...local,
                 ...meta,
-                image: local.image,
-                filterConfig: keepLocalBase ? (meta.filterConfig || local.filterConfig || createNeutralFilterConfig()) : createNeutralFilterConfig()
+                image: local.image || '',
+                filterConfig: (keepLocalBase || local.hasBaseImage) ? (meta.filterConfig || local.filterConfig || createNeutralFilterConfig()) : createNeutralFilterConfig()
               };
+              if (local.hasExternalImage) {
+                merged.hasExternalImage = true;
+                merged.imageSig = local.imageSig;
+                merged.cloudImageSig = local.cloudImageSig || meta.imageSig;
+                if (local.imageBytes != null) merged.imageBytes = local.imageBytes;
+                if (local.hasBaseImage != null) merged.hasBaseImage = local.hasBaseImage;
+                if (local.redundantBytes != null) merged.redundantBytes = local.redundantBytes;
+              } else {
+                delete merged.imageSig;
+              }
               if (keepLocalBase) {
                 merged.baseImage = local.baseImage;
               } else {
@@ -679,7 +700,6 @@
               }
               delete merged.uncroppedImage;
               delete merged.preRemasterOriginal;
-              delete merged.imageSig;
               delete merged.driveFileId;
               if (meta.priceAmount === null) {
                 delete merged.priceAmount;
@@ -745,15 +765,18 @@
 
           if (mirrorOverwrite) {
             const cloudIdSet = new Set(cardsMeta.map(m => String(m.id)));
-            for (const locCard of cards) {
-              if (!cloudIdSet.has(String(locCard.id))) {
-                await deleteCardFromDB(locCard.id, { strict: true });
+            const orphanIds = cards.filter(locCard => !cloudIdSet.has(String(locCard.id))).map(locCard => locCard.id);
+            if (orphanIds.length > 0) {
+              if (typeof window.deleteCardsBatchFromDB === 'function') {
+                await window.deleteCardsBatchFromDB(orphanIds, { strict: true });
+              } else {
+                for (const oid of orphanIds) await deleteCardFromDB(oid, { strict: true });
               }
             }
           }
 
           if (typeof window.saveCardsBatchToDB === 'function') {
-            await window.saveCardsBatchToDB(readyCards, { strict: true });
+            await window.saveCardsBatchToDB(readyCards, { strict: true, skipLru: true });
           } else {
             for (const rc of readyCards) await saveCardToDB(rc, { strict: true });
           }
@@ -2109,56 +2132,61 @@
               await window.PCApp.loadSeriesList();
             }
             const pcList = (window.PCApp && Array.isArray(window.PCApp.state?.seriesList)) ? window.PCApp.state.seriesList : [];
-            const chunks = ['{"cards":['];
-            for (let i = 0; i < cards.length; i++) {
-              const c = cards[i];
-              if (i > 0) chunks.push(',');
-              chunks.push(JSON.stringify({
-                id: c.id,
-                createdAt: c.createdAt,
-                member: c.member,
-                date: c.date,
-                locationName: c.locationName,
-                lat: c.lat,
-                lng: c.lng,
-                note: c.note,
-                album: c.album,
-                albums: c.albums,
-                image: c.image,
-                filterConfig: createNeutralFilterConfig(),
-                isLandscape: c.isLandscape,
-                backColor: c.backColor,
-                fav: c.fav,
-                deskX: c.deskX,
-                deskY: c.deskY,
-                deskRot: c.deskRot,
-                deskScale: c.deskScale,
-                deskZ: c.deskZ,
-                deskFlipped: c.deskFlipped,
-                chekiTags: c.chekiTags,
-                isRemastered: c.isRemastered,
-                remasterMode: c.remasterMode,
-                priceAmount: c.priceAmount,
-                priceCurrency: c.priceCurrency
-              }));
+            const blobParts = ['{"cards":['];
+            const chunkSize = 25;
+            for (let i = 0; i < cards.length; i += chunkSize) {
+              const end = Math.min(cards.length, i + chunkSize);
+              const batchStrs = [];
+              for (let j = i; j < end; j++) {
+                const c = cards[j];
+                const fullImg = c.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(c, { bypassLru: true }) : '');
+                batchStrs.push((j > 0 ? ',' : '') + JSON.stringify({
+                  id: c.id,
+                  createdAt: c.createdAt,
+                  member: c.member,
+                  date: c.date,
+                  locationName: c.locationName,
+                  lat: c.lat,
+                  lng: c.lng,
+                  note: c.note,
+                  album: c.album,
+                  albums: c.albums,
+                  image: fullImg,
+                  filterConfig: createNeutralFilterConfig(),
+                  isLandscape: c.isLandscape,
+                  backColor: c.backColor,
+                  fav: c.fav,
+                  deskX: c.deskX,
+                  deskY: c.deskY,
+                  deskRot: c.deskRot,
+                  deskScale: c.deskScale,
+                  deskZ: c.deskZ,
+                  deskFlipped: c.deskFlipped,
+                  chekiTags: c.chekiTags,
+                  isRemastered: c.isRemastered,
+                  remasterMode: c.remasterMode,
+                  priceAmount: c.priceAmount,
+                  priceCurrency: c.priceCurrency
+                }));
+              }
+              blobParts.push(new Blob([batchStrs.join('')]));
             }
-            chunks.push('],"albums":', JSON.stringify(albums || []));
-            chunks.push(',"deskBgConfig":', JSON.stringify(deskBgConfig || {}));
-            chunks.push(',"customChekiTags":', JSON.stringify(typeof customChekiTags !== 'undefined' ? customChekiTags : []));
-            chunks.push(',"cheerEvents":', JSON.stringify(typeof cheerEvents !== 'undefined' ? cheerEvents : []));
-            chunks.push(',"cheerTopics":', JSON.stringify(typeof cheerTopics !== 'undefined' ? cheerTopics : []));
-            chunks.push(',"chekiSets":', JSON.stringify(typeof chekiSets !== 'undefined' ? chekiSets : []));
-            chunks.push(',"userOshiProfile":', JSON.stringify(typeof userOshiProfile !== 'undefined' ? userOshiProfile : {}));
-            chunks.push(',"oshiBudgetState":', JSON.stringify(typeof oshiBudgetState !== 'undefined' ? oshiBudgetState : null));
-            chunks.push(',"photocardSeries":[');
+            blobParts.push('],"albums":', JSON.stringify(albums || []));
+            blobParts.push(',"deskBgConfig":', JSON.stringify(deskBgConfig || {}));
+            blobParts.push(',"customChekiTags":', JSON.stringify(typeof customChekiTags !== 'undefined' ? customChekiTags : []));
+            blobParts.push(',"cheerEvents":', JSON.stringify(typeof cheerEvents !== 'undefined' ? cheerEvents : []));
+            blobParts.push(',"cheerTopics":', JSON.stringify(typeof cheerTopics !== 'undefined' ? cheerTopics : []));
+            blobParts.push(',"chekiSets":', JSON.stringify(typeof chekiSets !== 'undefined' ? chekiSets : []));
+            blobParts.push(',"userOshiProfile":', JSON.stringify(typeof userOshiProfile !== 'undefined' ? userOshiProfile : {}));
+            blobParts.push(',"oshiBudgetState":', JSON.stringify(typeof oshiBudgetState !== 'undefined' ? oshiBudgetState : null));
+            blobParts.push(',"photocardSeries":[');
             for (let i = 0; i < pcList.length; i++) {
-              if (i > 0) chunks.push(',');
-              chunks.push(JSON.stringify(pcList[i]));
+              if (i > 0) blobParts.push(',');
+              blobParts.push(JSON.stringify(pcList[i]));
             }
-            chunks.push(']');
-            chunks.push(',"exportedAt":', JSON.stringify(new Date().toISOString()), '}');
+            blobParts.push('],"exportedAt":', JSON.stringify(new Date().toISOString()), '}');
 
-            const blob = new Blob(chunks, { type: 'application/json;charset=utf-8' });
+            const blob = new Blob(blobParts, { type: 'application/json;charset=utf-8' });
             const fname = `ChekiPocket_Backup_${cards.length}cards_${getLocalDateISO()}.json`;
             if (window.ChekiNative?.isNative?.()) {
               await window.ChekiNative.exportOrShareFile({ blob, filename: fname, title: fname });

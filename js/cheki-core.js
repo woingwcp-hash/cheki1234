@@ -136,7 +136,7 @@
 
     // --- IndexedDB Storage Engine ---
     const DB_NAME = 'ChekiPocketDB';
-    const DB_VERSION = 1;
+    const DB_VERSION = 2;
     let db;
     let cards = [];
     let albums = ['預設相簿', '本命精選', '現場活動'];
@@ -572,11 +572,11 @@
             strip.innerHTML = `<p class="text-[11px] text-zinc-400 font-bold py-1 px-1">沒有找到符合「${escHtml(q)}」的拍立得</p>`;
           } else {
             strip.innerHTML = matchedAll.slice(0, 60).map(c => {
-              const thumbSrc = (typeof window.getChekiThumbDisplayUrl === 'function' && window.getChekiThumbDisplayUrl(c)) || c.image;
+              const thumbSrc = (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c?.image || ''));
               return `
               <div onclick="openInspectModal(${Number(c.id) || 0})" class="shrink-0 w-12 flex flex-col items-center cursor-pointer group">
                 <div class="w-12 h-14 rounded-lg bg-pink-50 border border-pink-200 flex items-center justify-center overflow-hidden p-0.5">
-                  <img src="${escHtml(thumbSrc)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain rounded pointer-events-none">
+                  <img src="${escHtml(thumbSrc)}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain rounded pointer-events-none">
                 </div>
                 <span class="text-[9px] font-black truncate w-full text-center mt-0.5">${escHtml(c.member || '')}</span>
               </div>
@@ -1078,10 +1078,10 @@
           box.innerHTML = `<div class="col-span-4 text-center py-4 text-xs text-zinc-400 font-bold">目前尚無已儲存的 Cheki</div>`;
         } else {
           box.innerHTML = cards.map(c => {
-            const thumbSrc = (typeof window.getChekiThumbDisplayUrl === 'function' && window.getChekiThumbDisplayUrl(c)) || c.image;
+            const thumbSrc = (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c?.image || ''));
             return `
             <div onclick="setExistingChekiAsDeskBg(${Number(c.id) || 0})" class="cursor-pointer rounded-lg border-2 border-transparent hover:border-cheki-accent bg-white p-1 flex items-center justify-center aspect-[3/4]">
-              <img src="${escHtml(thumbSrc)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
+              <img src="${escHtml(thumbSrc)}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
             </div>
           `;
           }).join('');
@@ -1092,13 +1092,21 @@
     function setExistingChekiAsDeskBg(cardId) {
       const card = cards.find(c => c.id === cardId);
       if (!card) return;
-      deskBgConfig.customImage = card.image;
-      deskBgConfig.mode = 'custom';
-      deskBgConfig.bgPhotoZoom = 115;
-      deskBgConfig.bgPhotoPanX = 0;
-      deskBgConfig.bgPhotoPanY = 0;
-      applyDeskBgVisuals();
-      saveDeskBgConfigToDB();
+      const applyBg = (fullImg) => {
+        if (!fullImg) return;
+        deskBgConfig.customImage = fullImg;
+        deskBgConfig.mode = 'custom';
+        deskBgConfig.bgPhotoZoom = 115;
+        deskBgConfig.bgPhotoPanX = 0;
+        deskBgConfig.bgPhotoPanY = 0;
+        applyDeskBgVisuals();
+        saveDeskBgConfigToDB();
+      };
+      if (card.image) {
+        applyBg(card.image);
+      } else if (card.hasExternalImage && typeof window.getCardFullImage === 'function') {
+        window.getCardFullImage(card).then(applyBg);
+      }
     }
 
     function selectPresetDeskTheme(idx) {
@@ -1333,6 +1341,312 @@
       }
     };
 
+    // --- IndexedDB v2 分離儲存引擎（主資料表瘦身 + 原圖獨立 cardImages + 逐張縮圖 cardThumbs + 有界 LRU 快取） ---
+    const EXTERNAL_IMAGE_MIN_CHARS = 32000;
+    const FULL_IMG_LRU_MAX = 12;
+    const V1_MIGRATION_CHUNK = 20;
+    const _fullImageLruMap = new Map();
+    let _v1MigrationRunning = false;
+    let _v1MigrationScheduled = false;
+
+    window.computeCardImageSig = function(imgStr) {
+      if (!imgStr || typeof imgStr !== 'string') return '';
+      return `${imgStr.length}_${imgStr.slice(-48)}`;
+    };
+
+    window.computeCloudImageSig = function(imgStr) {
+      if (!imgStr || typeof imgStr !== 'string') return '';
+      const len = imgStr.length;
+      let h = 2166136261;
+      const step = Math.max(1, Math.floor(len / 512));
+      for (let i = 0; i < len; i += step) {
+        h ^= imgStr.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return `${len}_${(h >>> 0).toString(16)}`;
+    };
+
+    window.shouldExternalizeCardImage = function(imgStr) {
+      return typeof imgStr === 'string' && imgStr.startsWith('data:') && imgStr.length >= EXTERNAL_IMAGE_MIN_CHARS;
+    };
+
+    window.hasCardImagesStore = function() {
+      return Boolean(db && db.objectStoreNames && db.objectStoreNames.contains('cardImages'));
+    };
+
+    window.hasCardThumbsStore = function() {
+      return Boolean(db && db.objectStoreNames && db.objectStoreNames.contains('cardThumbs'));
+    };
+
+    window.cacheFullImageRecordInLru = function(id, record) {
+      if (id == null || !record) return;
+      _fullImageLruMap.delete(id);
+      _fullImageLruMap.set(id, record);
+      while (_fullImageLruMap.size > FULL_IMG_LRU_MAX) {
+        const oldestKey = _fullImageLruMap.keys().next().value;
+        _fullImageLruMap.delete(oldestKey);
+      }
+    };
+
+    window.evictFullImageLru = function(id) {
+      if (id == null) {
+        _fullImageLruMap.clear();
+        return;
+      }
+      _fullImageLruMap.delete(id);
+    };
+
+    window.getFullImageLruSize = function() {
+      return _fullImageLruMap.size;
+    };
+
+    window.splitCardForStorage = function(card) {
+      if (!card || !window.shouldExternalizeCardImage(card.image)) {
+        return { externalized: false, slimCard: card, imageRecord: null };
+      }
+      const imageSig = window.computeCardImageSig(card.image);
+      const cloudImageSig = window.computeCloudImageSig(card.image);
+      const imageBytes = Math.round(card.image.length * 0.75);
+      const distinctBase = (card.baseImage && typeof card.baseImage === 'string' && card.baseImage !== card.image) ? card.baseImage : '';
+      const uncropped = (card.uncroppedImage && typeof card.uncroppedImage === 'string') ? card.uncroppedImage : '';
+      const preRem = (card.preRemasterOriginal && typeof card.preRemasterOriginal === 'string') ? card.preRemasterOriginal : '';
+      const redundantBytes = Math.round(((distinctBase ? distinctBase.length : 0) + (uncropped ? uncropped.length : 0) + (preRem ? preRem.length : 0)) * 0.75);
+
+      const slimCard = {
+        ...card,
+        image: '',
+        hasExternalImage: true,
+        imageSig,
+        cloudImageSig,
+        imageBytes,
+        hasBaseImage: Boolean(distinctBase),
+        redundantBytes
+      };
+      delete slimCard.baseImage;
+      delete slimCard.uncroppedImage;
+      delete slimCard.preRemasterOriginal;
+
+      const imageRecord = {
+        id: card.id,
+        image: card.image,
+        imageSig,
+        cloudImageSig
+      };
+      if (distinctBase) imageRecord.baseImage = distinctBase;
+      if (uncropped) imageRecord.uncroppedImage = uncropped;
+      if (preRem) imageRecord.preRemasterOriginal = preRem;
+
+      return { externalized: true, slimCard, imageRecord };
+    };
+
+    window.applySlimFieldsToCardInMemory = function(card, slimCard) {
+      if (!card || !slimCard) return;
+      card.image = '';
+      card.hasExternalImage = true;
+      card.imageSig = slimCard.imageSig;
+      card.cloudImageSig = slimCard.cloudImageSig;
+      card.imageBytes = slimCard.imageBytes;
+      card.hasBaseImage = Boolean(slimCard.hasBaseImage);
+      card.redundantBytes = Number(slimCard.redundantBytes) || 0;
+      delete card.baseImage;
+      delete card.uncroppedImage;
+      delete card.preRemasterOriginal;
+    };
+
+    window.getCardImageRecord = async function(cardOrId, opts = {}, _retried = false) {
+      const isObj = Boolean(cardOrId && typeof cardOrId === 'object');
+      const card = isObj ? cardOrId : cards.find(c => c && c.id === cardOrId);
+      const id = isObj ? cardOrId.id : cardOrId;
+      if (id == null) return null;
+
+      if (card && typeof card.image === 'string' && card.image && !card.image.startsWith('blob:')) {
+        return {
+          id,
+          image: card.image,
+          baseImage: card.baseImage || '',
+          uncroppedImage: card.uncroppedImage || '',
+          preRemasterOriginal: card.preRemasterOriginal || '',
+          imageSig: card.imageSig || window.computeCardImageSig(card.image),
+          cloudImageSig: card.cloudImageSig || window.computeCloudImageSig(card.image)
+        };
+      }
+
+      if (_fullImageLruMap.has(id)) {
+        const cached = _fullImageLruMap.get(id);
+        if (!opts || !opts.bypassLru) {
+          _fullImageLruMap.delete(id);
+          _fullImageLruMap.set(id, cached);
+        }
+        return cached;
+      }
+
+      try {
+        await window.ensureMainDBReady();
+      } catch (_) {
+        return null;
+      }
+      if (!window.hasCardImagesStore()) return null;
+
+      const res = await new Promise((resolve) => {
+        let settled = false;
+        const done = (val) => {
+          if (settled) return;
+          settled = true;
+          resolve(val);
+        };
+        try {
+          const tx = db.transaction('cardImages', 'readonly');
+          const req = tx.objectStore('cardImages').get(id);
+          req.onsuccess = () => done(req.result || null);
+          req.onerror = () => done(null);
+          tx.onerror = () => done(null);
+          tx.onabort = () => done(null);
+        } catch (err) {
+          if (err && err.name === 'InvalidStateError' && !_retried) {
+            db = null;
+            return done('RETRY');
+          }
+          done(null);
+        }
+      });
+
+      if (res === 'RETRY') {
+        return window.getCardImageRecord(cardOrId, opts, true);
+      }
+      if (res && (!opts || !opts.bypassLru)) {
+        window.cacheFullImageRecordInLru(id, res);
+      }
+      return res;
+    };
+
+    window.getCardFullImage = async function(cardOrId, opts = {}) {
+      if (cardOrId && typeof cardOrId === 'object' && typeof cardOrId.image === 'string' && cardOrId.image && !cardOrId.image.startsWith('blob:')) {
+        return cardOrId.image;
+      }
+      const rec = await window.getCardImageRecord(cardOrId, opts);
+      return (rec && rec.image) || '';
+    };
+
+    window.cleanExternalCardImageRedundancies = async function(externalCards, opts = {}) {
+      if (!Array.isArray(externalCards) || externalCards.length === 0) return 0;
+      await window.ensureMainDBReady();
+      if (!window.hasCardImagesStore()) return 0;
+
+      const updatedMetaList = [];
+      const cleanedIds = [];
+      const ok = await window.runMainDbTx(['cards', 'cardImages'], 'readwrite', (tx) => {
+        const cardsStore = tx.objectStore('cards');
+        const imgStore = tx.objectStore('cardImages');
+        externalCards.forEach(c => {
+          if (!c || c.id == null) return;
+          const getReq = imgStore.get(c.id);
+          getReq.onsuccess = () => {
+            const rec = getReq.result;
+            if (rec && rec.image) {
+              const cleanedRec = {
+                id: rec.id,
+                image: rec.image,
+                imageSig: rec.imageSig || c.imageSig || window.computeCardImageSig(rec.image),
+                cloudImageSig: rec.cloudImageSig || c.cloudImageSig || window.computeCloudImageSig(rec.image)
+              };
+              imgStore.put(cleanedRec);
+            }
+            const slimCopy = {
+              ...c,
+              image: '',
+              hasExternalImage: true,
+              hasBaseImage: false,
+              redundantBytes: 0,
+              filterConfig: createNeutralFilterConfig()
+            };
+            delete slimCopy.baseImage;
+            delete slimCopy.uncroppedImage;
+            delete slimCopy.preRemasterOriginal;
+            cardsStore.put(slimCopy);
+            updatedMetaList.push({ orig: c, slim: slimCopy });
+            cleanedIds.push(c.id);
+          };
+        });
+      }, { actionLabel: '清理外部修圖暫存', strict: Boolean(opts && opts.strict) });
+
+      if (ok) {
+        cleanedIds.forEach(id => window.evictFullImageLru(id));
+        updatedMetaList.forEach(({ orig, slim }) => {
+          orig.hasBaseImage = false;
+          orig.redundantBytes = 0;
+          orig.filterConfig = slim.filterConfig;
+        });
+      }
+      return ok ? cleanedIds.length : 0;
+    };
+
+    window.runLegacyV1CardMigrationNow = async function() {
+      if (_v1MigrationRunning) return { migrated: 0, aborted: false, skipped: true };
+      const pending = cards.filter(c => c && c.id != null && window.shouldExternalizeCardImage(c.image));
+      if (pending.length === 0) return { migrated: 0, aborted: false };
+      try {
+        await window.ensureMainDBReady();
+      } catch (_) {
+        return { migrated: 0, aborted: true };
+      }
+      if (!window.hasCardImagesStore()) return { migrated: 0, aborted: true };
+
+      _v1MigrationRunning = true;
+      let migrated = 0;
+      let aborted = false;
+      try {
+        while (true) {
+          const batch = [];
+          for (let i = 0; i < cards.length && batch.length < V1_MIGRATION_CHUNK; i++) {
+            const c = cards[i];
+            if (!c || c.id == null || !window.shouldExternalizeCardImage(c.image)) continue;
+            const split = window.splitCardForStorage(c);
+            if (split.externalized) {
+              batch.push({ origCard: c, origSig: split.slimCard.imageSig, split });
+            }
+          }
+          if (batch.length === 0) break;
+
+          const ok = await window.runMainDbTx(['cards', 'cardImages'], 'readwrite', (tx) => {
+            const imgStore = tx.objectStore('cardImages');
+            const cardsStore = tx.objectStore('cards');
+            batch.forEach(({ split }) => {
+              imgStore.put(split.imageRecord);
+              cardsStore.put(split.slimCard);
+            });
+          }, { actionLabel: '背景升級相片儲存架構', silent: true });
+
+          if (!ok) {
+            aborted = true;
+            break;
+          }
+
+          batch.forEach(({ origCard, origSig, split }) => {
+            const curIdx = cards.indexOf(origCard);
+            if (curIdx > -1 && cards[curIdx].image && window.computeCardImageSig(cards[curIdx].image) === origSig) {
+              window.applySlimFieldsToCardInMemory(cards[curIdx], split.slimCard);
+              migrated++;
+            }
+          });
+
+          await new Promise(r => setTimeout(r, 40));
+        }
+      } finally {
+        _v1MigrationRunning = false;
+      }
+      return { migrated, aborted };
+    };
+
+    window.scheduleLegacyV1CardMigration = function(delayMs = 600) {
+      if (_v1MigrationScheduled || _v1MigrationRunning) return;
+      if (!Array.isArray(cards) || !cards.some(c => c && window.shouldExternalizeCardImage(c.image))) return;
+      _v1MigrationScheduled = true;
+      setTimeout(() => {
+        _v1MigrationScheduled = false;
+        window.runLegacyV1CardMigrationNow();
+      }, delayMs);
+    };
+
     window.ensureMainDBReady = function() {
       if (db) return Promise.resolve(db);
       if (_mainDbOpenPromise) return _mainDbOpenPromise;
@@ -1350,6 +1664,8 @@
             const d = e.target.result;
             if (!d.objectStoreNames.contains('cards')) d.createObjectStore('cards', { keyPath: 'id' });
             if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', { keyPath: 'key' });
+            if (!d.objectStoreNames.contains('cardImages')) d.createObjectStore('cardImages', { keyPath: 'id' });
+            if (!d.objectStoreNames.contains('cardThumbs')) d.createObjectStore('cardThumbs', { keyPath: 'id' });
           };
           req.onblocked = () => {
             window.reportIndexedDBError(
@@ -1454,17 +1770,21 @@
           resolve(false);
         };
         try {
-          const tx = db.transaction(['cards', 'meta'], 'readonly');
+          const hasThumbsStore = window.hasCardThumbsStore();
+          const txStores = hasThumbsStore ? ['cards', 'meta', 'cardThumbs'] : ['cards', 'meta'];
+          const tx = db.transaction(txStores, 'readonly');
           const cardReq = tx.objectStore('cards').getAll();
           const albumReq = tx.objectStore('meta').get('albums');
           const deskBgReq = tx.objectStore('meta').get('deskBgConfig');
           const thumbsReq = tx.objectStore('meta').get('chekiThumbsMap');
           const thumbSigReq = tx.objectStore('meta').get('chekiThumbSigMap');
+          const cardThumbsReq = hasThumbsStore ? tx.objectStore('cardThumbs').getAll() : null;
           cardReq.onerror = () => fail(cardReq.error || tx.error);
           albumReq.onerror = () => fail(albumReq.error || tx.error);
           deskBgReq.onerror = () => fail(deskBgReq.error || tx.error);
           thumbsReq.onerror = () => {};
           thumbSigReq.onerror = () => {};
+          if (cardThumbsReq) cardThumbsReq.onerror = () => {};
           tx.onerror = () => fail(tx.error || new Error('讀取本機資料庫失敗'));
           tx.onabort = () => fail(tx.error || new Error('讀取本機資料庫已中止'));
           tx.oncomplete = () => {
@@ -1484,11 +1804,16 @@
               });
             });
             if (typeof window.hydrateChekiThumbsFromDB === 'function') {
-              window.hydrateChekiThumbsFromDB(thumbsReq.result?.value, thumbSigReq.result?.value);
+              window.hydrateChekiThumbsFromDB(
+                thumbsReq.result?.value,
+                thumbSigReq.result?.value,
+                cardThumbsReq ? cardThumbsReq.result : null
+              );
             }
             applyDeskBgVisuals();
             updateHeaderStats();
             renderCurrentTab();
+            window.scheduleLegacyV1CardMigration();
             resolve(true);
           };
         } catch (err) {
@@ -1503,19 +1828,103 @@
       return res;
     }
 
-    function saveCardToDB(card, opts = {}) {
+    async function saveCardToDB(card, opts = {}) {
+      if (!card) return false;
+      try {
+        await window.ensureMainDBReady();
+      } catch (_) {}
+      const canSplit = window.hasCardImagesStore();
+      const split = canSplit ? window.splitCardForStorage(card) : { externalized: false, slimCard: card, imageRecord: null };
+      if (split.externalized) {
+        const ok = await window.runMainDbTx(['cards', 'cardImages'], 'readwrite', (tx) => {
+          tx.objectStore('cardImages').put(split.imageRecord);
+          tx.objectStore('cards').put(split.slimCard);
+        }, { actionLabel: '儲存拍立得', strict: Boolean(opts && opts.strict) });
+        if (ok) {
+          window.cacheFullImageRecordInLru(card.id, split.imageRecord);
+          window.applySlimFieldsToCardInMemory(card, split.slimCard);
+        }
+        return ok;
+      }
       return window.runMainDbTx('cards', 'readwrite', (tx) => {
-        tx.objectStore('cards').put(card);
+        tx.objectStore('cards').put(split.slimCard);
       }, { actionLabel: '儲存拍立得', strict: Boolean(opts && opts.strict) });
     }
 
-    function deleteCardFromDB(id, opts = {}) {
-      if (typeof window.revokeChekiThumbBlob === 'function') {
-        window.revokeChekiThumbBlob(id);
+    window.saveCardsBatchSplitCore = async function(cardList, opts = {}) {
+      if (!Array.isArray(cardList) || cardList.length === 0) return true;
+      try {
+        await window.ensureMainDBReady();
+      } catch (_) {}
+      const canSplit = window.hasCardImagesStore();
+      const prepared = [];
+      let hasExternalWrites = false;
+      for (let i = 0; i < cardList.length; i++) {
+        const c = cardList[i];
+        if (!c || c.id == null) continue;
+        const split = canSplit ? window.splitCardForStorage(c) : { externalized: false, slimCard: c, imageRecord: null };
+        if (split.externalized) hasExternalWrites = true;
+        prepared.push({ origCard: c, split });
       }
+      if (prepared.length === 0) return true;
+
+      if (hasExternalWrites) {
+        const ok = await window.runMainDbTx(['cards', 'cardImages'], 'readwrite', (tx) => {
+          const cardsStore = tx.objectStore('cards');
+          const imgStore = tx.objectStore('cardImages');
+          for (let i = 0; i < prepared.length; i++) {
+            const { split } = prepared[i];
+            if (split.externalized && split.imageRecord) {
+              imgStore.put(split.imageRecord);
+            }
+            cardsStore.put(split.slimCard);
+          }
+        }, { actionLabel: '批次儲存拍立得', strict: Boolean(opts && opts.strict) });
+        if (ok) {
+          const extItems = prepared.filter(p => p.split.externalized);
+          if (!opts || !opts.skipLru) {
+            extItems.slice(-FULL_IMG_LRU_MAX).forEach(({ origCard, split }) => {
+              window.cacheFullImageRecordInLru(origCard.id, split.imageRecord);
+            });
+          }
+          extItems.forEach(({ origCard, split }) => {
+            window.applySlimFieldsToCardInMemory(origCard, split.slimCard);
+          });
+        }
+        return ok;
+      }
+
       return window.runMainDbTx('cards', 'readwrite', (tx) => {
-        tx.objectStore('cards').delete(id);
-      }, { actionLabel: '刪除拍立得', strict: Boolean(opts && opts.strict) });
+        const store = tx.objectStore('cards');
+        for (let i = 0; i < prepared.length; i++) {
+          store.put(prepared[i].split.slimCard);
+        }
+      }, { actionLabel: '批次儲存拍立得', strict: Boolean(opts && opts.strict) });
+    };
+
+    window.deleteCardsBatchFromDB = async function(ids, opts = {}) {
+      const validIds = Array.isArray(ids) ? ids.filter(id => id != null) : [];
+      if (validIds.length === 0) return true;
+      validIds.forEach(id => {
+        if (typeof window.revokeChekiThumbBlob === 'function') window.revokeChekiThumbBlob(id);
+        window.evictFullImageLru(id);
+      });
+      try {
+        await window.ensureMainDBReady();
+      } catch (_) {}
+      const stores = ['cards'];
+      if (window.hasCardImagesStore()) stores.push('cardImages');
+      if (window.hasCardThumbsStore()) stores.push('cardThumbs');
+      return window.runMainDbTx(stores, 'readwrite', (tx) => {
+        stores.forEach(sName => {
+          const st = tx.objectStore(sName);
+          validIds.forEach(id => st.delete(id));
+        });
+      }, { actionLabel: validIds.length > 1 ? '批次刪除拍立得' : '刪除拍立得', strict: Boolean(opts && opts.strict) });
+    };
+
+    function deleteCardFromDB(id, opts = {}) {
+      return window.deleteCardsBatchFromDB([id], opts);
     }
 
     function saveAlbumsToDB(opts = {}) {
@@ -1540,14 +1949,18 @@
             member: name,
             count: 0,
             favCount: 0,
-            cover: c.image || '',
+            cover: (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c?.image || '')),
+            coverCardId: c.id,
             firstDate: c.date || '',
             latestDate: c.date || ''
           };
         }
         map[name].count += 1;
         if (c.fav) map[name].favCount += 1;
-        if (!map[name].cover && c.image) map[name].cover = c.image;
+        if (!map[name].cover && (c.image || c.hasExternalImage)) {
+          map[name].cover = (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c?.image || ''));
+          map[name].coverCardId = c.id;
+        }
         if (c.date) {
           if (!map[name].firstDate || c.date < map[name].firstDate) map[name].firstDate = c.date;
           if (!map[name].latestDate || c.date > map[name].latestDate) map[name].latestDate = c.date;
@@ -1635,14 +2048,15 @@
 
       albums.forEach(alb => {
         const albCards = cards.filter(c => cardBelongsToAlbum(c, alb) && (!q || cardMatchesSearchQuery(c, q)));
-        const cover = albCards[0]?.image || '';
+        const coverCard = albCards[0] || null;
+        const cover = coverCard ? (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(coverCard) : (coverCard?.image || '')) : '';
         const safeAlb = escJsAttr(alb);
         const div = document.createElement('div');
         div.className = 'neo-box bg-white rounded-2xl p-2.5 flex flex-col justify-between space-y-2';
         div.innerHTML = `
           <div onclick="openAlbumInBinder('${safeAlb}')" class="cursor-pointer">
             <div class="h-32 rounded-xl bg-pink-50 flex items-center justify-center overflow-hidden mb-2 relative">
-              ${cover ? `<img src="${escHtml(cover)}" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">` : `<span class="text-3xl">📁</span>`}
+              ${cover ? `<img src="${escHtml(cover)}" data-thumb-card-id="${escHtml(coverCard.id)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">` : `<span class="text-3xl">📁</span>`}
               <span class="absolute bottom-1.5 right-1.5 text-[10px] font-black px-2 py-0.5 rounded-full bg-white/90 border border-cheki-dark">${albCards.length} 張</span>
             </div>
             <div class="flex justify-between items-center gap-1 px-0.5">
@@ -1693,12 +2107,20 @@
       const idx = albums.indexOf(oldName);
       if (idx > -1) albums[idx] = clean;
 
+      const dirtyCards = [];
       for (const c of cards) {
         const cur = getCardAlbums(c);
         if (cur.includes(oldName)) {
           const updated = cur.map(a => a === oldName ? clean : a);
           setCardAlbums(c, updated);
-          await saveCardToDB(c);
+          dirtyCards.push(c);
+        }
+      }
+      if (dirtyCards.length > 0) {
+        if (typeof window.saveCardsBatchToDB === 'function') {
+          await window.saveCardsBatchToDB(dirtyCards);
+        } else {
+          for (const c of dirtyCards) await saveCardToDB(c);
         }
       }
       if (selectedAlbumFilter === oldName) selectedAlbumFilter = clean;
@@ -1713,12 +2135,20 @@
       }
       if (!confirm(`確定要刪除相簿「${albName}」嗎？\n（請放心，相簿內的 Cheki 相片不會被刪除，會自動保留在其他相簿或預設相簿中）`)) return;
       albums = albums.filter(a => a !== albName);
+      const dirtyCards = [];
       for (const c of cards) {
         const cur = getCardAlbums(c);
         if (cur.includes(albName)) {
           const updated = cur.filter(a => a !== albName);
           setCardAlbums(c, updated);
-          await saveCardToDB(c);
+          dirtyCards.push(c);
+        }
+      }
+      if (dirtyCards.length > 0) {
+        if (typeof window.saveCardsBatchToDB === 'function') {
+          await window.saveCardsBatchToDB(dirtyCards);
+        } else {
+          for (const c of dirtyCards) await saveCardToDB(c);
         }
       }
       if (selectedAlbumFilter === albName) selectedAlbumFilter = 'ALL';
@@ -1766,7 +2196,7 @@
           };
           item.innerHTML = `
             <div class="w-full aspect-[3/4] flex items-center justify-center overflow-hidden rounded-lg bg-zinc-50">
-              <img src="${escHtml(c.image)}" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
+              <img src="${escHtml((typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c?.image || '')))}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
             </div>
             <p class="font-black text-[11px] truncate w-full text-center mt-1">${escHtml(c.member || '未命名')}</p>
             <div class="absolute top-2 right-2 w-6 h-6 rounded-full border-2 border-cheki-dark flex items-center justify-center text-xs font-black ${isSelected ? 'bg-cheki-accent text-white' : 'bg-white text-transparent'}">
@@ -1792,6 +2222,7 @@
 
     async function saveBatchAlbumSelection() {
       if (!batchTargetAlbum) return;
+      const dirtyCards = [];
       for (const c of cards) {
         const curAlbums = new Set(getCardAlbums(c));
         const shouldBeIn = batchSelectedCardIds.has(c.id);
@@ -1800,11 +2231,18 @@
         if (shouldBeIn && !currentlyIn) {
           curAlbums.add(batchTargetAlbum);
           setCardAlbums(c, [...curAlbums]);
-          await saveCardToDB(c);
+          dirtyCards.push(c);
         } else if (!shouldBeIn && currentlyIn) {
           curAlbums.delete(batchTargetAlbum);
           setCardAlbums(c, [...curAlbums]);
-          await saveCardToDB(c);
+          dirtyCards.push(c);
+        }
+      }
+      if (dirtyCards.length > 0) {
+        if (typeof window.saveCardsBatchToDB === 'function') {
+          await window.saveCardsBatchToDB(dirtyCards);
+        } else {
+          for (const c of dirtyCards) await saveCardToDB(c);
         }
       }
       closeBatchAlbumPicker();
@@ -1940,7 +2378,7 @@
         item.onclick = () => openInspectModal(card.id);
         item.innerHTML = `
           <div class="w-full aspect-[3/4] flex items-center justify-center p-1 relative">
-            <img src="${escHtml(card.image)}" draggable="false" class="max-h-full max-w-full object-contain rounded-lg shadow-md group-active:scale-95 transition pointer-events-none">
+            <img src="${escHtml((typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(card) : (card?.image || '')))}" data-thumb-card-id="${escHtml(card.id)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain rounded-lg shadow-md group-active:scale-95 transition pointer-events-none">
             ${card.fav ? '<span class="absolute top-2 right-2 text-base drop-shadow">⭐</span>' : ''}
           </div>
           <div class="mt-1 text-center">
@@ -2005,7 +2443,7 @@
         row.className = 'neo-box bg-white rounded-2xl p-2 flex items-center gap-3 cursor-pointer';
         row.onclick = () => openInspectModal(c.id);
         row.innerHTML = `
-          <img src="${escHtml(c.image)}" draggable="false" class="w-12 h-16 object-contain rounded pointer-events-none">
+          <img src="${escHtml((typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c?.image || '')))}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" draggable="false" class="w-12 h-16 object-contain rounded pointer-events-none">
           <div class="flex-1 min-w-0">
             <p class="font-black text-sm truncate">${escHtml(c.member)}</p>
             <p class="text-xs text-zinc-500 font-bold">${escHtml(c.date || '')} ${c.locationName ? `· 📍 ${escHtml(c.locationName)}` : ''}</p>
@@ -2035,7 +2473,7 @@
         topOshiCard.innerHTML = `
           <div onclick="filterByMemberInBinder('${escJsAttr(top.member)}')" class="flex items-center gap-3.5 cursor-pointer">
             <div class="w-20 h-24 rounded-2xl bg-white neo-btn flex items-center justify-center overflow-hidden shrink-0 p-1">
-              ${top.cover ? `<img src="${escHtml(top.cover)}" draggable="false" class="max-h-full max-w-full object-contain rounded pointer-events-none">` : '👑'}
+              ${top.cover ? `<img src="${escHtml(top.cover)}"${top.coverCardId != null ? ` data-thumb-card-id="${escHtml(top.coverCardId)}"` : ''} loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain rounded pointer-events-none">` : '👑'}
             </div>
             <div class="flex-1 min-w-0 space-y-1">
               <div class="inline-block px-2.5 py-0.5 rounded-full bg-blue-500 text-white text-[10px] font-black">💙 最愛主推 No.1</div>
@@ -2081,7 +2519,7 @@
           return `
             <div onclick="filterByMemberInBinder('${escJsAttr(item.member)}')" class="neo-btn bg-pink-50/60 rounded-2xl p-2.5 flex items-center gap-3 cursor-pointer">
               <div class="w-12 h-14 rounded-xl bg-white border border-pink-200 flex items-center justify-center overflow-hidden shrink-0">
-                ${item.cover ? `<img src="${escHtml(item.cover)}" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">` : '📸'}
+                ${item.cover ? `<img src="${escHtml(item.cover)}"${item.coverCardId != null ? ` data-thumb-card-id="${escHtml(item.coverCardId)}"` : ''} loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">` : '📸'}
               </div>
               <div class="flex-1 min-w-0 space-y-1">
                 <div class="flex justify-between items-center gap-1">
@@ -2151,7 +2589,7 @@
           const marker = L.marker([c.lat, c.lng]);
           const popupHtml = `
             <div style="text-align:center; min-width:110px; cursor:pointer;" onclick="openInspectModal(${Number(c.id) || 0})">
-              <img src="${escHtml(c.image)}" style="height:75px; width:auto; margin:0 auto 4px; border-radius:6px; object-fit:contain;" />
+              <img src="${escHtml((typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c?.image || '')))}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" style="height:75px; width:auto; margin:0 auto 4px; border-radius:6px; object-fit:contain;" />
               <div style="font-weight:900; font-size:12px;">${escHtml(c.member || '')}</div>
               <div style="font-size:10px; color:#2563eb; font-weight:700;">📍 ${escHtml(c.locationName || '標記地點')}</div>
               <div style="font-size:10px; color:#666;">${escHtml(c.date || '')}</div>
@@ -2209,6 +2647,7 @@
     }
 
     function getDeskImgSig(card) {
+      if (card && card.imageSig) return card.imageSig;
       const s = card && typeof card.image === 'string' ? card.image : '';
       return s ? `${s.length}_${s.slice(-24)}` : '';
     }
@@ -3513,12 +3952,26 @@
       _filterPreviewPendingPromise = null;
     }
     // --- INSPECT MODAL ---
+    let _editHydrateSeq = 0;
+    let _editHydratePromise = null;
+
     function openInspectModal(id) {
       const card = cards.find(c => c.id === id);
       if (!card) return;
       inspectingCardId = id;
       document.getElementById('inspectMemberTitle').textContent = card.member || '未命名';
-      document.getElementById('inspectImg').src = card.image;
+      const inspectImgEl = document.getElementById('inspectImg');
+      if (inspectImgEl) {
+        inspectImgEl.src = (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(card) : (card?.image || ''));
+        if (!card.image && card.hasExternalImage && typeof window.getCardFullImage === 'function') {
+          window.getCardFullImage(card).then((fullImg) => {
+            if (fullImg && inspectingCardId === id) {
+              const curEl = document.getElementById('inspectImg');
+              if (curEl) curEl.src = fullImg;
+            }
+          });
+        }
+      }
       document.getElementById('inspectBackDate').textContent = card.date || '';
       document.getElementById('inspectBackLocation').textContent = card.locationName ? `📍 ${card.locationName}` : '';
       document.getElementById('inspectBackNote').textContent = card.note || '（尚無背面筆記）';
@@ -3670,10 +4123,11 @@
       closeInspectModal();
 
       editingCardId = targetId;
-      const hasDistinctBase = Boolean(card.baseImage && card.baseImage !== card.image);
-      rawUploadDataUrl = hasDistinctBase ? card.baseImage : card.image;
-      uncroppedOriginalDataUrl = card.uncroppedImage || rawUploadDataUrl;
-      currentUploadDataUrl = card.image;
+      const mainSaveBtn = document.getElementById('mainSaveCardBtn') || document.querySelector('#editCardModal button[onclick="saveCard()"]');
+      const nextSaveBtn = document.getElementById('saveAndNextCardBtn');
+      const sizeTag = document.getElementById('detectedSizeTag');
+      const seq = ++_editHydrateSeq;
+      _editHydratePromise = null;
 
       editingSelectedAlbums = new Set(getCardAlbums(card));
       renderEditAlbumPills();
@@ -3693,15 +4147,68 @@
       }
 
       document.getElementById('cardNoteInput').value = card.note || '';
-      initFilterHistory(hasDistinctBase ? (card.filterConfig || createNeutralFilterConfig()) : createNeutralFilterConfig());
-      document.getElementById('editPreviewImg').src = card.image;
+      const previewImg = document.getElementById('editPreviewImg');
       document.getElementById('previewContainer').classList.remove('hidden');
       selectBackColor(card.backColor || '#60A5FA');
+
+      if (card.image) {
+        const hasDistinctBase = Boolean(card.baseImage && card.baseImage !== card.image);
+        rawUploadDataUrl = hasDistinctBase ? card.baseImage : card.image;
+        uncroppedOriginalDataUrl = card.uncroppedImage || rawUploadDataUrl;
+        currentUploadDataUrl = card.image;
+        initFilterHistory(hasDistinctBase ? (card.filterConfig || createNeutralFilterConfig()) : createNeutralFilterConfig());
+        if (previewImg) previewImg.src = card.image;
+        if (mainSaveBtn) mainSaveBtn.disabled = false;
+        if (nextSaveBtn) nextSaveBtn.disabled = false;
+      } else {
+        rawUploadDataUrl = '';
+        uncroppedOriginalDataUrl = '';
+        currentUploadDataUrl = '';
+        initFilterHistory(createNeutralFilterConfig());
+        if (previewImg) previewImg.src = (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(card) : (card?.image || ''));
+        if (mainSaveBtn) mainSaveBtn.disabled = true;
+        if (nextSaveBtn) nextSaveBtn.disabled = true;
+        if (sizeTag) sizeTag.textContent = '⏳ 載入高畫質原圖中...';
+
+        if (typeof window.getCardImageRecord === 'function') {
+          const p = window.getCardImageRecord(card).then((rec) => {
+            if (seq !== _editHydrateSeq || editingCardId !== targetId) return;
+            const fullImg = (rec && rec.image) || '';
+            if (!fullImg) {
+              if (sizeTag) sizeTag.textContent = '⚠️ 找不到原圖紀錄';
+              return;
+            }
+            const hasDistinctBase = Boolean(rec.baseImage && rec.baseImage !== fullImg);
+            rawUploadDataUrl = hasDistinctBase ? rec.baseImage : fullImg;
+            uncroppedOriginalDataUrl = rec.uncroppedImage || rawUploadDataUrl;
+            currentUploadDataUrl = fullImg;
+            initFilterHistory(hasDistinctBase ? (card.filterConfig || createNeutralFilterConfig()) : createNeutralFilterConfig());
+            if (previewImg) previewImg.src = fullImg;
+            if (sizeTag) sizeTag.textContent = '💎 已載入高畫質原圖';
+            if (typeof window._onEditCardImageHydrated === 'function') {
+              window._onEditCardImageHydrated(card, rec);
+            }
+          }).finally(() => {
+            if (seq === _editHydrateSeq) {
+              _editHydratePromise = null;
+              if (mainSaveBtn) mainSaveBtn.disabled = false;
+              if (nextSaveBtn) nextSaveBtn.disabled = false;
+            }
+          });
+          _editHydratePromise = p;
+        }
+      }
       document.getElementById('editCardModal').classList.remove('hidden');
     }
 
     function closeEditModal() {
       cancelPendingFilterPreview();
+      if (typeof _editHydrateSeq !== 'undefined') _editHydrateSeq++;
+      if (typeof _editHydratePromise !== 'undefined') _editHydratePromise = null;
+      const mainSaveBtn = document.getElementById('mainSaveCardBtn') || document.querySelector('#editCardModal button[onclick="saveCard()"]');
+      const nextSaveBtn = document.getElementById('saveAndNextCardBtn');
+      if (mainSaveBtn) mainSaveBtn.disabled = false;
+      if (nextSaveBtn) nextSaveBtn.disabled = false;
       if (typeof window.clearPendingCameraDraft === 'function') window.clearPendingCameraDraft();
       document.getElementById('editCardModal').classList.add('hidden');
       uncroppedOriginalDataUrl = '';
@@ -3993,6 +4500,9 @@
       if (nextSaveBtn) nextSaveBtn.disabled = true;
 
       try {
+        if (typeof _editHydratePromise !== 'undefined' && _editHydratePromise) {
+          try { await _editHydratePromise; } catch (_) {}
+        }
         if (filterDebounceTimer && typeof window.applyImageFilterPreview === 'function') {
           await window.applyImageFilterPreview(true);
         } else if (_filterPreviewPendingPromise) {
@@ -4139,17 +4649,33 @@
       document.getElementById('backupModal').classList.add('hidden');
     }
 
-    function exportAllData() {
-      const data = JSON.stringify({
-        cards,
-        albums,
-        deskBgConfig,
-        customChekiTags: typeof customChekiTags !== 'undefined' ? customChekiTags : [],
-        cheerEvents: typeof cheerEvents !== 'undefined' ? cheerEvents : [],
-        cheerTopics: typeof cheerTopics !== 'undefined' ? cheerTopics : [],
-        exportedAt: new Date().toISOString()
-      });
-      const blob = new Blob([data], { type: 'application/json' });
+    async function exportAllData() {
+      const chunkSize = 25;
+      const blobParts = ['{"cards":['];
+      for (let i = 0; i < cards.length; i += chunkSize) {
+        const end = Math.min(cards.length, i + chunkSize);
+        const batchParts = [];
+        for (let j = i; j < end; j++) {
+          const c = cards[j];
+          const fullImg = c.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(c, { bypassLru: true }) : '');
+          const exportCard = { ...c, image: fullImg };
+          delete exportCard.hasExternalImage;
+          delete exportCard.imageSig;
+          delete exportCard.cloudImageSig;
+          delete exportCard.imageBytes;
+          delete exportCard.hasBaseImage;
+          delete exportCard.redundantBytes;
+          batchParts.push((j > 0 ? ',' : '') + JSON.stringify(exportCard));
+        }
+        blobParts.push(new Blob([batchParts.join('')]));
+      }
+      blobParts.push('],"albums":', JSON.stringify(albums));
+      blobParts.push(',"deskBgConfig":', JSON.stringify(deskBgConfig));
+      blobParts.push(',"customChekiTags":', JSON.stringify(typeof customChekiTags !== 'undefined' ? customChekiTags : []));
+      blobParts.push(',"cheerEvents":', JSON.stringify(typeof cheerEvents !== 'undefined' ? cheerEvents : []));
+      blobParts.push(',"cheerTopics":', JSON.stringify(typeof cheerTopics !== 'undefined' ? cheerTopics : []));
+      blobParts.push(',"exportedAt":', JSON.stringify(new Date().toISOString()), '}');
+      const blob = new Blob(blobParts, { type: 'application/json' });
       const fname = `ChekiPocket_Backup_${getLocalDateISO()}.json`;
       if (window.ChekiNative?.isNative?.()) {
         window.ChekiNative.exportOrShareFile({ blob, filename: fname, title: fname });
@@ -4223,6 +4749,17 @@
           }
 
           let count = 0;
+          const pendingBatch = [];
+          const flushImportBatch = async () => {
+            if (pendingBatch.length === 0) return;
+            const slice = pendingBatch.splice(0, pendingBatch.length);
+            if (typeof window.saveCardsBatchToDB === 'function') {
+              await window.saveCardsBatchToDB(slice, { skipLru: true });
+            } else {
+              for (const sc of slice) await saveCardToDB(sc);
+            }
+          };
+
           for (const raw of importedCards) {
             const rawAlbs = Array.isArray(raw.albums) && raw.albums.length > 0
               ? raw.albums
@@ -4273,10 +4810,12 @@
             });
 
             if (normalized.image) {
-              await saveCardToDB(normalized);
+              pendingBatch.push(normalized);
               count++;
+              if (pendingBatch.length >= 25) await flushImportBatch();
             }
           }
+          await flushImportBatch();
 
           await saveAlbumsToDB();
           await loadDataFromDB();

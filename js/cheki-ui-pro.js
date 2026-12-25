@@ -1234,16 +1234,26 @@
       }
     };
 
-    // ⚡ 2. 雙解析度「輕量縮圖快取引擎 (Blob URL 快取 + 優先佇列 + 指紋同步 + 原地替換)」
+    // ⚡ 2. 雙解析度「輕量縮圖快取引擎 (Blob URL 快取 + 逐張 cardThumbs 儲存 + 優先佇列 + 原地替換)」
     const chekiThumbBlobMap = {}; // { [cardId]: { url, sig } }
     const priorityThumbCardIds = new Set();
+    const dirtyThumbCardIds = new Set();
     let _thumbsHydratedInMainLoad = false;
     let _thumbBatchDirty = false;
+    let _legacyThumbsMigrating = false;
     const chekiThumbSigMap = {}; // 記錄每張縮圖對應的原圖指紋，原圖一改即刻自動刷新！
 
     function getCardImageSignature(imgStr) {
       if (!imgStr || typeof imgStr !== 'string') return '';
       return `${imgStr.length}_${imgStr.slice(-48)}`;
+    }
+
+    function getCardEffectiveSig(card) {
+      if (!card) return '';
+      if (card.image && typeof card.image === 'string' && !card.image.startsWith('blob:')) {
+        return getCardImageSignature(card.image);
+      }
+      return card.imageSig || '';
     }
 
     function dataUrlToBlobUrl(dataUrl) {
@@ -1287,23 +1297,78 @@
       delete chekiThumbMap[cardId];
       delete chekiThumbSigMap[cardId];
       priorityThumbCardIds.delete(cardId);
+      dirtyThumbCardIds.delete(cardId);
     };
 
-    window.hydrateChekiThumbsFromDB = function(thumbsObj, sigsObj) {
+    async function migrateLegacyThumbsMapToStore(legacyThumbs, legacySigs, existingStoreIds) {
+      if (_legacyThumbsMigrating || !legacyThumbs || typeof legacyThumbs !== 'object') return;
+      if (typeof window.hasCardThumbsStore !== 'function' || !window.hasCardThumbsStore()) return;
+      _legacyThumbsMigrating = true;
+      try {
+        const entries = Object.entries(legacyThumbs).filter(([, thumb]) => typeof thumb === 'string' && thumb.length > 0);
+        const toWrite = entries.filter(([k]) => !existingStoreIds.has(String(k)));
+        let allOk = true;
+        const chunkSize = 50;
+        for (let i = 0; i < toWrite.length; i += chunkSize) {
+          const slice = toWrite.slice(i, i + chunkSize);
+          const ok = await window.runMainDbTx('cardThumbs', 'readwrite', (tx) => {
+            const store = tx.objectStore('cardThumbs');
+            slice.forEach(([rawId, thumb]) => {
+              const numId = Number(rawId);
+              const id = (!Number.isNaN(numId) && String(numId) === rawId) ? numId : rawId;
+              const sig = (legacySigs && legacySigs[rawId]) || chekiThumbSigMap[rawId] || '';
+              store.put({ id, thumb, sig });
+            });
+          }, { actionLabel: '升級縮圖儲存結構', silent: true });
+          if (!ok) {
+            allOk = false;
+            break;
+          }
+        }
+        if (allOk && typeof window.runMainDbTx === 'function') {
+          await window.runMainDbTx('meta', 'readwrite', (tx) => {
+            const metaStore = tx.objectStore('meta');
+            metaStore.delete('chekiThumbsMap');
+            metaStore.delete('chekiThumbSigMap');
+          }, { actionLabel: '清理舊版縮圖索引', silent: true });
+        }
+      } finally {
+        _legacyThumbsMigrating = false;
+      }
+    }
+
+    window.hydrateChekiThumbsFromDB = function(thumbsObj, sigsObj, cardThumbRecords) {
+      const hasLegacyMap = Boolean(thumbsObj && typeof thumbsObj === 'object' && Object.keys(thumbsObj).length > 0);
       if (thumbsObj && typeof thumbsObj === 'object') {
         Object.assign(chekiThumbMap, thumbsObj);
       }
       if (sigsObj && typeof sigsObj === 'object') {
         Object.assign(chekiThumbSigMap, sigsObj);
       }
+
+      const existingStoreIds = new Set();
+      if (Array.isArray(cardThumbRecords)) {
+        for (let i = 0; i < cardThumbRecords.length; i++) {
+          const rec = cardThumbRecords[i];
+          if (!rec || rec.id == null || !rec.thumb) continue;
+          chekiThumbMap[rec.id] = rec.thumb;
+          if (rec.sig) chekiThumbSigMap[rec.id] = rec.sig;
+          existingStoreIds.add(String(rec.id));
+        }
+      }
       _thumbsHydratedInMainLoad = true;
+
+      if (hasLegacyMap && typeof window.hasCardThumbsStore === 'function' && window.hasCardThumbsStore()) {
+        migrateLegacyThumbsMapToStore(thumbsObj, sigsObj, existingStoreIds);
+      }
 
       let hasStale = false;
       if (Array.isArray(cards)) {
         cards.forEach(c => {
-          if (!c || !c.id || !c.image) return;
-          const curSig = getCardImageSignature(c.image);
-          if (chekiThumbMap[c.id] && chekiThumbSigMap[c.id] !== curSig) {
+          if (!c || c.id == null) return;
+          const curSig = getCardEffectiveSig(c);
+          if (!curSig) return;
+          if (chekiThumbMap[c.id] && chekiThumbSigMap[c.id] && chekiThumbSigMap[c.id] !== curSig) {
             revokeSingleBlobEntry(c.id);
             delete chekiThumbMap[c.id];
             delete chekiThumbSigMap[c.id];
@@ -1316,13 +1381,18 @@
     };
 
     window.getChekiThumbDisplayUrl = function(card) {
-      if (!card || !card.image || typeof card.image !== 'string') return '';
-      if (!card.image.startsWith('data:') || card.image.length < 32000) {
+      if (!card) return '';
+      if (typeof card.image === 'string' && card.image.startsWith('blob:')) {
         return card.image;
       }
-      const sig = getCardImageSignature(card.image);
+      const isExternalOrLarge = Boolean(card.hasExternalImage) ||
+        (typeof card.image === 'string' && card.image.startsWith('data:') && card.image.length >= 32000);
+      if (!isExternalOrLarge) {
+        return card.image || '';
+      }
+      const sig = getCardEffectiveSig(card);
       const cachedThumb = chekiThumbMap[card.id];
-      if (cachedThumb && chekiThumbSigMap[card.id] === sig) {
+      if (cachedThumb && (!sig || chekiThumbSigMap[card.id] === sig)) {
         const blobEntry = chekiThumbBlobMap[card.id];
         if (blobEntry && blobEntry.sig === sig && blobEntry.url) {
           return blobEntry.url;
@@ -1333,6 +1403,34 @@
         return url;
       }
       return null;
+    };
+
+    window.getCardDisplaySrc = function(card) {
+      if (!card) return '';
+      const url = window.getChekiThumbDisplayUrl(card);
+      if (url !== null) return url;
+      if (card.id != null) {
+        priorityThumbCardIds.add(card.id);
+        scheduleBackgroundThumbnailGeneration();
+      }
+      return typeof getDeskPlaceholderSvg === 'function' ? getDeskPlaceholderSvg(card.isLandscape) : '';
+    };
+
+    window.patchAllCardThumbsInDOM = function(cardId, displayUrl) {
+      if (cardId == null || !displayUrl) return;
+      if (typeof window.patchDeskCardThumbInPlace === 'function') {
+        window.patchDeskCardThumbInPlace(cardId, displayUrl);
+      }
+      if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+      const safeId = String(cardId).replace(/"/g, '\\"');
+      const imgs = document.querySelectorAll(`img[data-thumb-card-id="${safeId}"]`);
+      for (let i = 0; i < imgs.length; i++) {
+        if (imgs[i].src !== displayUrl) imgs[i].src = displayUrl;
+      }
+      if (currentTab === 'binder' && typeof document.querySelector === 'function') {
+        const binderImg = document.querySelector(`#binderGrid .cheki-pocket-slot[data-card-id="${safeId}"] img`);
+        if (binderImg && binderImg.src !== displayUrl) binderImg.src = displayUrl;
+      }
     };
 
     window.prioritizeChekiThumbGeneration = function(cardIds) {
@@ -1359,14 +1457,18 @@
         scheduleBackgroundThumbnailGeneration();
       };
       try {
-        const tx = db.transaction('meta', 'readonly');
-        const store = tx.objectStore('meta');
-        const req = store.get('chekiThumbsMap');
-        const sigReq = store.get('chekiThumbSigMap');
+        const hasThumbsStore = typeof window.hasCardThumbsStore === 'function' && window.hasCardThumbsStore();
+        const txStores = hasThumbsStore ? ['cardThumbs', 'meta'] : ['meta'];
+        const tx = db.transaction(txStores, 'readonly');
+        const metaStore = tx.objectStore('meta');
+        const req = metaStore.get('chekiThumbsMap');
+        const sigReq = metaStore.get('chekiThumbSigMap');
+        const cardThumbsReq = hasThumbsStore ? tx.objectStore('cardThumbs').getAll() : null;
         tx.oncomplete = () => {
           const hasStale = window.hydrateChekiThumbsFromDB(
             req.result && req.result.value,
-            sigReq.result && sigReq.result.value
+            sigReq.result && sigReq.result.value,
+            cardThumbsReq ? cardThumbsReq.result : null
           );
           if (currentTab === 'desk' && typeof window.patchAllMountedDeskThumbs === 'function') {
             window.patchAllMountedDeskThumbs();
@@ -1395,6 +1497,35 @@
       saveThumbsTimer = setTimeout(() => {
         saveThumbsTimer = null;
         _thumbBatchDirty = false;
+        const hasThumbsStore = typeof window.hasCardThumbsStore === 'function' && window.hasCardThumbsStore();
+        if (hasThumbsStore) {
+          if (dirtyThumbCardIds.size === 0) return;
+          const idsToFlush = [...dirtyThumbCardIds];
+          dirtyThumbCardIds.clear();
+          const records = [];
+          idsToFlush.forEach(id => {
+            if (chekiThumbMap[id]) {
+              records.push({ id, thumb: chekiThumbMap[id], sig: chekiThumbSigMap[id] || '' });
+            }
+          });
+          if (records.length === 0) return;
+          if (typeof window.runMainDbTx === 'function') {
+            window.runMainDbTx('cardThumbs', 'readwrite', (tx) => {
+              const store = tx.objectStore('cardThumbs');
+              records.forEach(rec => store.put(rec));
+            }, { actionLabel: '更新縮圖快取', silent: true });
+          } else if (db) {
+            try {
+              const tx = db.transaction('cardThumbs', 'readwrite');
+              const store = tx.objectStore('cardThumbs');
+              records.forEach(rec => store.put(rec));
+            } catch (err) {
+              if (err?.name === 'InvalidStateError') db = null;
+            }
+          }
+          return;
+        }
+        // Fallback for legacy v1 / mock DB without cardThumbs store
         if (typeof window.runMainDbTx === 'function') {
           window.runMainDbTx('meta', 'readwrite', (tx) => {
             const store = tx.objectStore('meta');
@@ -1481,8 +1612,14 @@
         const rest = [];
         for (let i = 0; i < cards.length; i++) {
           const c = cards[i];
-          if (!c || !c.id || !c.image) continue;
-          if (!chekiThumbMap[c.id] || chekiThumbSigMap[c.id] !== getCardImageSignature(c.image)) {
+          if (!c || c.id == null || (!c.image && !c.hasExternalImage)) continue;
+          const isSmallInline = !c.hasExternalImage && typeof c.image === 'string' && (!c.image.startsWith('data:') || c.image.length < 32000);
+          if (isSmallInline) {
+            priorityThumbCardIds.delete(c.id);
+            continue;
+          }
+          const effSig = getCardEffectiveSig(c);
+          if (!chekiThumbMap[c.id] || (effSig && chekiThumbSigMap[c.id] !== effSig)) {
             if (priorityThumbCardIds.has(c.id)) prioritized.push(c);
             else rest.push(c);
           } else if (priorityThumbCardIds.has(c.id)) {
@@ -1493,45 +1630,45 @@
 
         if (missing.length === 0) {
           thumbGenQueueRunning = false;
-          if (_thumbBatchDirty) saveThumbsToDBDebounced(300);
+          if (_thumbBatchDirty || dirtyThumbCardIds.size > 0) saveThumbsToDBDebounced(300);
           return;
         }
         for (const card of missing) {
           priorityThumbCardIds.delete(card.id);
-          const sig = getCardImageSignature(card.image);
-          const thumbDataUrl = await createSingleCardThumb(card.image);
+          const srcImg = (card.image && typeof card.image === 'string' && !card.image.startsWith('blob:'))
+            ? card.image
+            : (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(card, { bypassLru: true }) : '');
+          if (!srcImg) continue;
+          const sig = getCardImageSignature(srcImg);
+          if (!card.imageSig) card.imageSig = sig;
+          const thumbDataUrl = await createSingleCardThumb(srcImg);
           revokeSingleBlobEntry(card.id);
           chekiThumbMap[card.id] = thumbDataUrl;
           chekiThumbSigMap[card.id] = sig;
+          dirtyThumbCardIds.add(card.id);
           _thumbBatchDirty = true;
 
           const displayUrl = window.getChekiThumbDisplayUrl(card) || thumbDataUrl;
-          if (typeof window.patchDeskCardThumbInPlace === 'function') {
-            window.patchDeskCardThumbInPlace(card.id, displayUrl);
-          }
-          if (currentTab === 'binder' && typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-            const binderImg = document.querySelector(`#binderGrid .cheki-pocket-slot[data-card-id="${card.id}"] img`);
-            if (binderImg) binderImg.src = displayUrl;
-          }
+          window.patchAllCardThumbsInDOM(card.id, displayUrl);
         }
-        saveThumbsToDBDebounced(1500);
+        saveThumbsToDBDebounced(1200);
         setTimeout(processNextBatch, 32);
       };
 
       setTimeout(processNextBatch, 80);
     }
 
-    // 同步渲染代理器：核對指紋一致才使用快取縮圖（優先 Blob URL）；若相片剛修改過，直接顯示最新 c.image 並觸發背景更新！
+    // 同步渲染代理器：核對指紋一致才使用快取縮圖（優先 Blob URL）；同時支援 v2 瘦身卡
     function runWithThumbnailProxy(syncRenderFn, ctx, args) {
       const backup = new Map();
       let needRegen = false;
       try {
         for (let i = 0; i < cards.length; i++) {
           const c = cards[i];
-          if (!c || !c.id || !c.image) continue;
-          const curSig = getCardImageSignature(c.image);
+          if (!c || c.id == null || (!c.image && !c.hasExternalImage)) continue;
+          const curSig = getCardEffectiveSig(c);
           const thumb = chekiThumbMap[c.id];
-          if (thumb && chekiThumbSigMap[c.id] === curSig) {
+          if (thumb && (!curSig || chekiThumbSigMap[c.id] === curSig)) {
             backup.set(c, c.image);
             c.image = window.getChekiThumbDisplayUrl(c) || thumb;
           } else {
@@ -1547,7 +1684,7 @@
       }
     }
 
-    // 📦 關鍵修復：分段串流備份引擎（支援 350+ 張甚至 1000+ 張高清相片零崩潰秒速匯出！）
+    // 📦 關鍵修復：分段串流備份引擎（支援 700~2000+ 張高清相片按需讀取 cardImages 零崩潰匯出！）
     window.exportAllData = function() {
       const exportBtns = document.querySelectorAll('button[onclick="exportAllData()"]');
       exportBtns.forEach(b => {
@@ -1557,71 +1694,65 @@
       });
       window.showChekiToast(`⏳ 正在打包 ${cards.length} 張拍立得備份檔，請稍候...`, 4000);
 
-      setTimeout(() => {
+      setTimeout(async () => {
         try {
-          // 使用陣列分段串流建立 Blob，徹底避開 Chrome 單一字串 512MB 上限崩潰問題！
-          const chunks = [];
-          chunks.push('{"cards":[');
+          // 分批按需讀取原圖並即時封裝為 Blob 區塊，避免 JS Heap 同時囤積全部 Base64
+          const blobParts = ['{"cards":['];
+          const chunkSize = 25;
 
-          for (let i = 0; i < cards.length; i++) {
-            const c = cards[i];
-            if (i > 0) chunks.push(',');
-            // 僅輸出最終高清主圖與完整資料，剔除重複佔用 3 倍空間的暫存底圖複本
-            const slimCard = {
-              id: c.id,
-              createdAt: c.createdAt,
-              member: c.member,
-              date: c.date,
-              locationName: c.locationName,
-              lat: c.lat,
-              lng: c.lng,
-              note: c.note,
-              album: c.album,
-              albums: c.albums,
-              image: c.image,
-              filterConfig: c.filterConfig,
-              isLandscape: c.isLandscape,
-              backColor: c.backColor,
-              fav: c.fav,
-              deskX: c.deskX,
-              deskY: c.deskY,
-              deskRot: c.deskRot,
-              deskScale: c.deskScale,
-              deskZ: c.deskZ,
-              deskFlipped: c.deskFlipped,
-              chekiTags: c.chekiTags,
-              isRemastered: c.isRemastered,
-              remasterMode: c.remasterMode
-            };
-            chunks.push(JSON.stringify(slimCard));
+          for (let i = 0; i < cards.length; i += chunkSize) {
+            const end = Math.min(cards.length, i + chunkSize);
+            const batchStrs = [];
+            for (let j = i; j < end; j++) {
+              const c = cards[j];
+              const fullImg = c.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(c, { bypassLru: true }) : '');
+              const slimCard = {
+                id: c.id,
+                createdAt: c.createdAt,
+                member: c.member,
+                date: c.date,
+                locationName: c.locationName,
+                lat: c.lat,
+                lng: c.lng,
+                note: c.note,
+                album: c.album,
+                albums: c.albums,
+                image: fullImg,
+                filterConfig: c.filterConfig,
+                isLandscape: c.isLandscape,
+                backColor: c.backColor,
+                fav: c.fav,
+                deskX: c.deskX,
+                deskY: c.deskY,
+                deskRot: c.deskRot,
+                deskScale: c.deskScale,
+                deskZ: c.deskZ,
+                deskFlipped: c.deskFlipped,
+                chekiTags: c.chekiTags,
+                isRemastered: c.isRemastered,
+                remasterMode: c.remasterMode
+              };
+              batchStrs.push((j > 0 ? ',' : '') + JSON.stringify(slimCard));
+            }
+            blobParts.push(new Blob([batchStrs.join('')]));
           }
 
-          chunks.push('],"albums":');
-          chunks.push(JSON.stringify(albums || []));
-          chunks.push(',"deskBgConfig":');
-          chunks.push(JSON.stringify(deskBgConfig || {}));
-          chunks.push(',"customChekiTags":');
-          chunks.push(JSON.stringify(typeof customChekiTags !== 'undefined' ? customChekiTags : []));
-          chunks.push(',"cheerEvents":');
-          chunks.push(JSON.stringify(typeof cheerEvents !== 'undefined' ? cheerEvents : []));
-          chunks.push(',"cheerTopics":');
-          chunks.push(JSON.stringify(typeof cheerTopics !== 'undefined' ? cheerTopics : []));
-          chunks.push(',"chekiSets":');
-          chunks.push(JSON.stringify(typeof chekiSets !== 'undefined' ? chekiSets : []));
-          chunks.push(',"oshiBudgetState":');
-          chunks.push(JSON.stringify(typeof oshiBudgetState !== 'undefined' ? oshiBudgetState : null));
+          blobParts.push('],"albums":', JSON.stringify(albums || []));
+          blobParts.push(',"deskBgConfig":', JSON.stringify(deskBgConfig || {}));
+          blobParts.push(',"customChekiTags":', JSON.stringify(typeof customChekiTags !== 'undefined' ? customChekiTags : []));
+          blobParts.push(',"cheerEvents":', JSON.stringify(typeof cheerEvents !== 'undefined' ? cheerEvents : []));
+          blobParts.push(',"cheerTopics":', JSON.stringify(typeof cheerTopics !== 'undefined' ? cheerTopics : []));
+          blobParts.push(',"chekiSets":', JSON.stringify(typeof chekiSets !== 'undefined' ? chekiSets : []));
+          blobParts.push(',"oshiBudgetState":', JSON.stringify(typeof oshiBudgetState !== 'undefined' ? oshiBudgetState : null));
           const fallbackPcList = (window.PCApp && Array.isArray(window.PCApp.state?.seriesList)) ? window.PCApp.state.seriesList : [];
-          chunks.push(',"photocardSeries":[');
+          blobParts.push(',"photocardSeries":[');
           for (let i = 0; i < fallbackPcList.length; i++) {
-            if (i > 0) chunks.push(',');
-            chunks.push(JSON.stringify(fallbackPcList[i]));
+            if (i > 0) blobParts.push(',');
+            blobParts.push(JSON.stringify(fallbackPcList[i]));
           }
-          chunks.push(']');
-          chunks.push(',"exportedAt":');
-          chunks.push(JSON.stringify(new Date().toISOString()));
-          chunks.push('}');
+          blobParts.push('],"exportedAt":', JSON.stringify(new Date().toISOString()), '}');
 
-          const blob = new Blob(chunks, { type: 'application/json;charset=utf-8' });
+          const blob = new Blob(blobParts, { type: 'application/json;charset=utf-8' });
           const fname = `ChekiPocket_Backup_${cards.length}cards_${getLocalDateISO()}.json`;
           if (window.ChekiNative?.isNative?.()) {
             window.ChekiNative.exportOrShareFile({ blob, filename: fname, title: fname });
@@ -1940,8 +2071,8 @@
       bindInspectProGestures();
       loadThumbsFromDB();
 
-      // 1. 將所有縮圖網格渲染函數包裹於 runWithThumbnailProxy（含指紋核對，改圖後 0 秒即時顯示新圖！）
-      ['renderBinder', 'renderDesk', 'renderCalendarDayCards', 'renderBatchPickerGrid', 'renderBatchTagCardsGrid', 'renderPosterCardPicker', 'renderSlotPickerGrid'].forEach(fnName => {
+      // 1. 將所有縮圖網格渲染函數包裹於 runWithThumbnailProxy（桌布已內建 Blob 縮圖讀取，免重複掃描）
+      ['renderBinder', 'renderCalendarDayCards', 'renderBatchPickerGrid', 'renderBatchTagCardsGrid', 'renderPosterCardPicker', 'renderSlotPickerGrid'].forEach(fnName => {
         const origFn = window[fnName];
         if (typeof origFn === 'function' && !origFn._wrappedThumbProxy) {
           window[fnName] = function() {
@@ -1983,7 +2114,7 @@
         window.attachDeskCardInteractions._wrappedDoubleTapInspect = true;
       }
 
-      // 3. 每次打開或切換大圖時，自動重設放大倍率為 1x 並確保載入 100% 無損原圖
+      // 3. 每次打開或切換大圖時，自動重設放大倍率為 1x 並按需載入 100% 無損原圖
       const origOpenInspect = window.openInspectModal;
       if (typeof origOpenInspect === 'function' && !origOpenInspect._wrappedZoomReset) {
         window.openInspectModal = function(id) {
@@ -1992,14 +2123,26 @@
           const realCard = cards.find(c => c.id === id);
           const inspectImg = document.getElementById('inspectImg');
           if (realCard && inspectImg) {
-            inspectImg.src = realCard.image;
+            if (realCard.image) {
+              inspectImg.src = realCard.image;
+            } else {
+              inspectImg.src = typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(realCard) : '';
+              if (realCard.hasExternalImage && typeof window.getCardFullImage === 'function') {
+                window.getCardFullImage(realCard).then(fullImg => {
+                  if (fullImg && inspectingCardId === id) {
+                    const curEl = document.getElementById('inspectImg');
+                    if (curEl) curEl.src = fullImg;
+                  }
+                });
+              }
+            }
           }
           bindInspectProGestures();
         };
         window.openInspectModal._wrappedZoomReset = true;
       }
 
-      // 4. 當新增或修改儲存相片時，先即時清除舊縮圖，生成最新縮圖後立即原地更新預覽！
+      // 4. 當新增或修改儲存相片時，先即時清除舊縮圖，生成最新縮圖後寫入單張 cardThumbs 並原地更新預覽！
       const origSaveCard = window.saveCard;
       if (typeof origSaveCard === 'function' && !origSaveCard._wrappedThumbUpdate) {
         window.saveCard = async function() {
@@ -2010,23 +2153,29 @@
             } else {
               delete chekiThumbMap[targetId];
               delete chekiThumbSigMap[targetId];
+              dirtyThumbCardIds.delete(targetId);
             }
           }
           await origSaveCard.apply(this, arguments);
           if (!window._lastSaveCardSucceeded) return false;
           const saved = targetId ? cards.find(c => c.id === targetId) : cards[0];
-          if (saved && saved.image) {
-            const newSig = getCardImageSignature(saved.image);
-            const thumbDataUrl = await createSingleCardThumb(saved.image);
-            revokeSingleBlobEntry(saved.id);
-            chekiThumbMap[saved.id] = thumbDataUrl;
-            chekiThumbSigMap[saved.id] = newSig;
-            const displayUrl = window.getChekiThumbDisplayUrl(saved) || thumbDataUrl;
-            if (typeof window.patchDeskCardThumbInPlace === 'function') {
-              window.patchDeskCardThumbInPlace(saved.id, displayUrl);
+          if (saved && (saved.image || saved.hasExternalImage)) {
+            const fullImg = saved.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(saved) : '');
+            if (fullImg) {
+              const newSig = getCardImageSignature(fullImg);
+              if (!saved.imageSig) saved.imageSig = newSig;
+              const thumbDataUrl = await createSingleCardThumb(fullImg);
+              revokeSingleBlobEntry(saved.id);
+              chekiThumbMap[saved.id] = thumbDataUrl;
+              chekiThumbSigMap[saved.id] = newSig;
+              dirtyThumbCardIds.add(saved.id);
+              const displayUrl = window.getChekiThumbDisplayUrl(saved) || thumbDataUrl;
+              if (typeof window.patchAllCardThumbsInDOM === 'function') {
+                window.patchAllCardThumbsInDOM(saved.id, displayUrl);
+              }
+              saveThumbsToDBDebounced(150);
+              renderCurrentTab(); // 縮圖更新後立即刷新卡冊/桌布預覽！
             }
-            saveThumbsToDBDebounced(300);
-            renderCurrentTab(); // 縮圖更新後立即刷新卡冊/桌布預覽！
           }
           return true;
         };
@@ -2204,7 +2353,7 @@
         }
       }
 
-      // 3. 估算可釋放的重複底圖暫存空間（含同圖重複欄位 baseImage、uncroppedImage、preRemasterOriginal 與小卡圖鑑暫存）
+      // 3. 估算可釋放的重複底圖暫存空間（含舊版內嵌欄位與 v2 外部 cardImages 欄位及小卡圖鑑暫存）
       let redundantBytes = 0;
       let redundantCount = 0;
       cards.forEach(c => {
@@ -2213,6 +2362,10 @@
         if (c.baseImage) { redundantBytes += c.baseImage.length * 0.75; hasExtra = true; }
         if (c.uncroppedImage) { redundantBytes += c.uncroppedImage.length * 0.75; hasExtra = true; }
         if (c.preRemasterOriginal) { redundantBytes += c.preRemasterOriginal.length * 0.75; hasExtra = true; }
+        if (!hasExtra && c.hasExternalImage && (c.hasBaseImage || (Number(c.redundantBytes) || 0) > 0)) {
+          redundantBytes += Number(c.redundantBytes) || 0;
+          hasExtra = true;
+        }
         if (hasExtra) redundantCount++;
       });
       const pcCacheStats = (window.PCApp && typeof window.PCApp.getRedundantCacheStats === 'function')
@@ -2247,26 +2400,32 @@
       // 備用容量估算（若瀏覽器不支援 estimate）
       if (usageTextEl) {
         let approxBytes = 0;
-        cards.forEach(c => { if (c && c.image) approxBytes += c.image.length * 0.75; });
+        cards.forEach(c => {
+          if (!c) return;
+          approxBytes += Number(c.imageBytes) || (c.image ? c.image.length * 0.75 : 0);
+        });
         const approxMB = ((approxBytes + redundantBytes) / (1024 * 1024)).toFixed(1);
         usageTextEl.textContent = `相片庫約佔用 ${approxMB} MB（共 ${cards.length} 張）`;
       }
     }
 
-    // 🧹 一鍵清理已完成修圖的舊暫存底圖複本（100% 保留 card.image 主圖並重設濾鏡基準，同步清理小卡暫存，大幅釋放 RAM 與容量！）
+    // 🧹 一鍵清理已完成修圖的舊暫存底圖複本（100% 保留 card.image / cardImages 主圖並重設濾鏡基準，同步清理小卡暫存，大幅釋放 RAM 與容量！）
     window.cleanRedundantPhotoCaches = async function() {
       const dirtyEntries = [];
+      const externalDirtyCards = [];
       cards.forEach((c, idx) => {
         if (!c) return;
         if (Boolean(c.baseImage) || Boolean(c.uncroppedImage) || Boolean(c.preRemasterOriginal)) {
           dirtyEntries.push({ idx, card: c });
+        } else if (c.hasExternalImage && (c.hasBaseImage || (Number(c.redundantBytes) || 0) > 0)) {
+          externalDirtyCards.push(c);
         }
       });
       const pcStats = (window.PCApp && typeof window.PCApp.getRedundantCacheStats === 'function')
         ? window.PCApp.getRedundantCacheStats()
         : { bytes: 0, count: 0 };
 
-      if (dirtyEntries.length === 0 && (pcStats.count || 0) === 0) {
+      if (dirtyEntries.length === 0 && externalDirtyCards.length === 0 && (pcStats.count || 0) === 0) {
         if (typeof window.showChekiToast === 'function') {
           window.showChekiToast('✨ 目前已經係最精簡狀態，無多餘底圖暫存！');
         }
@@ -2291,7 +2450,11 @@
           dirtyEntries.forEach(({ idx }, batchIdx) => {
             cards[idx] = cleanedBatch[batchIdx];
           });
-          cleanedCheki = cleanedBatch.length;
+          cleanedCheki += cleanedBatch.length;
+        }
+        if (externalDirtyCards.length > 0 && typeof window.cleanExternalCardImageRedundancies === 'function') {
+          const extCleaned = await window.cleanExternalCardImageRedundancies(externalDirtyCards, { strict: true });
+          cleanedCheki += extCleaned;
         }
         if (window.PCApp && typeof window.PCApp.cleanRedundantCaches === 'function' && (pcStats.count || 0) > 0) {
           pcRes = await window.PCApp.cleanRedundantCaches({ silentConfirm: true });
@@ -3025,7 +3188,8 @@
       if (!previewImg || !card) return;
       if (loadingHint) loadingHint.classList.remove('hidden');
 
-      const img = await loadImgPromise(card.image);
+      const fullImg = card.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(card) : '');
+      const img = await loadImgPromise(fullImg);
       const is43 = showcaseRatioMode === '4:3';
       const canvasW = is43 ? 1600 : 1080;
       const canvasH = is43 ? 1200 : 1920;

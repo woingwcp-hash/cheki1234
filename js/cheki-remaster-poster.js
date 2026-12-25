@@ -218,11 +218,13 @@
     // 🛠️ 關鍵修復 D：「📥 匯出原畫質相片」改為 100% 原檔二進制直出（絕不經過 Canvas 重繪、不切邊、不拉伸！）
     window.exportInspectImage = async function() {
       const card = cards.find(c => c.id === inspectingCardId);
-      if (!card || !card.image) return;
+      if (!card) return;
+      const fullImg = card.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(card) : '');
+      if (!fullImg) return;
 
       const fileName = `${card.member || 'Cheki'}_${card.date || 'Original'}_Lossless.jpg`;
       try {
-        const res = await fetch(card.image);
+        const res = await fetch(fullImg);
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -232,7 +234,7 @@
         setTimeout(() => URL.revokeObjectURL(url), 1500);
       } catch (_) {
         const a = document.createElement('a');
-        a.href = card.image;
+        a.href = fullImg;
         a.download = fileName;
         a.click();
       }
@@ -1013,10 +1015,15 @@
 
       const origOpenEdit = window.openEditFromInspect;
       if (typeof origOpenEdit === 'function' && !origOpenEdit._wrappedRestoreRemasterState) {
+        window._onEditCardImageHydrated = function(card, rec) {
+          _preRemasterTrueOriginal = (rec && (rec.preRemasterOriginal || rec.baseImage || rec.image)) || '';
+          updateRemasterButtonUI();
+          resetWhitenBtnText();
+        };
         window.openEditFromInspect = function() {
           const card = cards.find(c => c.id === inspectingCardId);
           _remasterMode = (card && card.remasterMode) ? card.remasterMode : (card && card.isRemastered ? 1 : 0);
-          _preRemasterTrueOriginal = (card && card.preRemasterOriginal) ? card.preRemasterOriginal : (card ? (card.baseImage || card.image) : '');
+          _preRemasterTrueOriginal = (card && card.preRemasterOriginal) ? card.preRemasterOriginal : (card ? (card.baseImage || card.image || '') : '');
           const res = origOpenEdit.apply(this, arguments);
           updateRemasterButtonUI();
           resetWhitenBtnText();
@@ -1742,7 +1749,7 @@
         return `
           <div onclick="togglePosterCardId(${Number(c.id) || 0})" class="relative rounded-xl p-1 border-2 cursor-pointer transition flex flex-col items-center ${isSel ? 'border-cheki-accent bg-white shadow-sm' : 'border-transparent bg-white/50 opacity-60'}">
             <div class="w-full aspect-[3/4] flex items-center justify-center overflow-hidden rounded bg-zinc-50">
-              <img src="${escHtml(c.image)}" loading="lazy" class="max-h-full max-w-full object-contain pointer-events-none">
+              <img src="${escHtml(typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c.image || ''))}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" class="max-h-full max-w-full object-contain pointer-events-none">
             </div>
             <span class="text-[9px] font-black truncate w-full text-center mt-0.5">${escHtml(c.member || '')}</span>
             <span class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full border border-cheki-dark flex items-center justify-center text-[10px] font-black ${isSel ? 'bg-cheki-accent text-white' : 'bg-white/90 text-transparent'}">
@@ -1914,7 +1921,10 @@
       ctx.textAlign = 'left';
 
       // 3. 繪製網格內所有選中相片
-      const loadedImgs = await Promise.all(selectedCards.map(c => loadImgPromise(c.image)));
+      const loadedImgs = await Promise.all(selectedCards.map(async c => {
+        const src = c.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(c, { bypassLru: true }) : '');
+        return loadImgPromise(src);
+      }));
       const gridStartY = outerPad + headerH;
 
       selectedCards.forEach((card, i) => {
@@ -2767,7 +2777,7 @@
             ${memoryCards.map(c => `
               <div onclick="openInspectModal(${Number(c.id) || 0})" class="shrink-0 w-16 flex flex-col items-center cursor-pointer group">
                 <div class="w-16 h-20 rounded-xl bg-white border-2 border-cheki-dark p-0.5 flex items-center justify-center overflow-hidden shadow-sm group-active:scale-95 transition">
-                  <img src="${escHtml(c.image)}" loading="lazy" class="max-h-full max-w-full object-contain rounded">
+                  <img src="${escHtml(typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c.image || ''))}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" class="max-h-full max-w-full object-contain rounded">
                 </div>
                 <span class="text-[9px] font-black text-cheki-accent mt-0.5">${escHtml(c.date || '')}</span>
                 <span class="text-[9px] font-bold text-zinc-600 truncate w-full text-center">${escHtml(c.member || '')}</span>
@@ -2816,7 +2826,7 @@
                   return `
                     <div class="shrink-0 w-20 flex flex-col items-center relative group">
                       <div onclick="openInspectModal(${Number(card.id) || 0})" class="w-20 h-28 rounded-xl bg-white border-2 border-cheki-dark p-1 flex items-center justify-center overflow-hidden shadow cursor-pointer relative">
-                        <img src="${escHtml(card.image)}" loading="lazy" class="max-h-full max-w-full object-contain rounded">
+                        <img src="${escHtml(typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(card) : (card.image || ''))}" data-thumb-card-id="${escHtml(card.id)}" loading="lazy" decoding="async" class="max-h-full max-w-full object-contain rounded">
                         <span class="absolute top-1 left-1 px-1.5 py-0.2 rounded-md bg-cheki-accent text-white border border-cheki-dark text-[9px] font-black shadow-sm">${escHtml(slot.label || (sIdx + 1))}</span>
                       </div>
                       <button type="button" onclick="openSlotCardPicker('${safeSetId}', ${sIdx})" class="mt-1 text-[9px] font-black text-blue-600 underline">換相</button>
@@ -3004,7 +3014,7 @@
       grid.innerHTML = filtered.map(c => `
         <div onclick="assignCardToSlot(${Number(c.id) || 0})" class="rounded-2xl p-1.5 border-2 border-zinc-200 hover:border-cheki-accent bg-white cursor-pointer flex flex-col items-center active:scale-95 transition">
           <div class="w-full aspect-[3/4] flex items-center justify-center overflow-hidden rounded-lg bg-zinc-50">
-            <img src="${escHtml(c.image)}" loading="lazy" class="max-h-full max-w-full object-contain">
+            <img src="${escHtml(typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c.image || ''))}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" class="max-h-full max-w-full object-contain">
           </div>
           <p class="font-black text-[11px] truncate w-full text-center mt-1">${escHtml(c.member || '')}</p>
           <p class="text-[9px] text-zinc-500 font-bold">${escHtml(c.date || '')}</p>
@@ -3069,7 +3079,10 @@
         im.onerror = () => res(null);
         im.src = src;
       });
-      const imgs = await Promise.all(validSlots.map(v => loadImg(v.card.image)));
+      const imgs = await Promise.all(validSlots.map(async v => {
+        const src = v.card.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(v.card, { bypassLru: true }) : '');
+        return loadImg(src);
+      }));
 
       validSlots.forEach((item, idx) => {
         const x = pad + idx * (cellW + gap);
@@ -3178,7 +3191,7 @@
                 <div onclick="document.getElementById('milestoneHallModal').classList.add('hidden');openInspectModal(${Number(c.id) || 0});" class="rounded-xl border-2 border-cheki-dark bg-pink-50/50 p-1.5 flex flex-col items-center cursor-pointer active:scale-95 transition">
                   <span class="px-2 py-0.5 rounded-full bg-amber-300 border border-cheki-dark text-[9px] font-black mb-1">${badgeLabel}</span>
                   <div class="w-full aspect-[3/4] bg-white rounded-lg flex items-center justify-center overflow-hidden p-0.5">
-                    <img src="${escHtml(c.image)}" loading="lazy" class="max-h-full max-w-full object-contain rounded">
+                    <img src="${escHtml(typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c.image || ''))}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" class="max-h-full max-w-full object-contain rounded">
                   </div>
                   <span class="text-[10px] font-black truncate w-full text-center mt-1">${escHtml(c.member || '')}</span>
                   <span class="text-[9px] font-bold text-zinc-500">${escHtml(c.date || '')}</span>

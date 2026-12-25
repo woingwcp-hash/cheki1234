@@ -599,12 +599,20 @@ function switchCheerModalTab(mode) {
       editingChekiTags.delete(tagId);
       if (selectedTagFilter === tagId) selectedTagFilter = 'ALL';
 
+      const dirtyCards = [];
       cards.forEach(c => {
         if (Array.isArray(c.chekiTags) && c.chekiTags.includes(tagId)) {
           c.chekiTags = c.chekiTags.filter(id => id !== tagId);
-          saveCardToDB(c);
+          dirtyCards.push(c);
         }
       });
+      if (dirtyCards.length > 0) {
+        if (typeof window.saveCardsBatchToDB === 'function') {
+          window.saveCardsBatchToDB(dirtyCards);
+        } else {
+          dirtyCards.forEach(c => saveCardToDB(c));
+        }
+      }
 
       renderEditChekiTagPills();
       if (!document.getElementById('batchTagModal')?.classList.contains('hidden')) {
@@ -707,7 +715,7 @@ function switchCheerModalTab(mode) {
           return `
             <div onclick="toggleBatchTagCardSelection(${Number(c.id) || 0})" class="relative rounded-2xl p-1.5 border-2 cursor-pointer transition flex flex-col items-center ${isSelected ? 'border-blue-500 bg-blue-50/90 shadow-md' : 'border-zinc-200 bg-white opacity-75'}">
               <div class="w-full aspect-[3/4] flex items-center justify-center overflow-hidden rounded-lg bg-zinc-50">
-                <img src="${escHtml(c.image)}" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
+                <img src="${escHtml(typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c.image || ''))}" data-thumb-card-id="${escHtml(c.id)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain pointer-events-none">
               </div>
               <p class="font-black text-[11px] truncate w-full text-center mt-1">${escHtml(c.member || '未命名')}</p>
               <div class="absolute top-2 right-2 w-6 h-6 rounded-full border-2 border-cheki-dark flex items-center justify-center text-xs font-black ${isSelected ? 'bg-blue-500 text-white' : 'bg-white text-transparent'}">
@@ -746,6 +754,7 @@ function switchCheerModalTab(mode) {
       const curOpt = getAllChekiTagOptions().find(t => t.id === batchTagCurrentId);
       if (!curOpt) return;
 
+      const dirtyCards = [];
       for (const c of cards) {
         const tagSet = new Set(Array.isArray(c.chekiTags) ? c.chekiTags : []);
         const shouldHave = batchTagSelectedCardIds.has(c.id);
@@ -758,11 +767,18 @@ function switchCheerModalTab(mode) {
           }
           tagSet.add(batchTagCurrentId);
           c.chekiTags = [...tagSet];
-          await saveCardToDB(c);
+          dirtyCards.push(c);
         } else if (!shouldHave && currentlyHas) {
           tagSet.delete(batchTagCurrentId);
           c.chekiTags = [...tagSet];
-          await saveCardToDB(c);
+          dirtyCards.push(c);
+        }
+      }
+      if (dirtyCards.length > 0) {
+        if (typeof window.saveCardsBatchToDB === 'function') {
+          await window.saveCardsBatchToDB(dirtyCards);
+        } else {
+          for (const c of dirtyCards) await saveCardToDB(c);
         }
       }
 

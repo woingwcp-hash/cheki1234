@@ -12,6 +12,7 @@
 
     function getThumbOrFull(card) {
       if (!card) return '';
+      if (typeof window.getCardDisplaySrc === 'function') return window.getCardDisplaySrc(card);
       return (typeof chekiThumbMap !== 'undefined' && chekiThumbMap[card.id]) ? chekiThumbMap[card.id] : (card.image || '');
     }
 
@@ -601,9 +602,13 @@
 
       scopedCards.forEach(c => {
         const m = (c.member || '未命名').trim();
-        if (!idolMap[m]) idolMap[m] = { member: m, count: 0, cover: c.image || '' };
+        if (!idolMap[m]) idolMap[m] = { member: m, count: 0, cover: (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c.image || '')), coverCard: c };
         idolMap[m].count++;
-        if (c.fav) { favCnt++; idolMap[m].cover = c.image || idolMap[m].cover; }
+        if (c.fav) {
+          favCnt++;
+          idolMap[m].cover = (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(c) : (c.image || idolMap[m].cover));
+          idolMap[m].coverCard = c;
+        }
         if (c.date) dateSet.add(c.date);
         if (c.locationName) locMap[c.locationName.trim()] = (locMap[c.locationName.trim()] || 0) + 1;
         const tags = Array.isArray(c.chekiTags) ? c.chekiTags : [];
@@ -666,7 +671,12 @@
       ctx.fillText('👑 偶像應援張數排行榜 Top 6', pad + 34, boardY + 28);
 
       const top6 = idolList.slice(0, 6);
-      const loadedCovers = await Promise.all(top6.map(it => loadImgPromise(it.cover)));
+      const loadedCovers = await Promise.all(top6.map(async it => {
+        const src = it.coverCard
+          ? (it.coverCard.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(it.coverCard, { bypassLru: true }) : '') || (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(it.coverCard) : '') || it.cover)
+          : it.cover;
+        return loadImgPromise(src);
+      }));
 
       top6.forEach((it, idx) => {
         const ry = boardY + 95 + idx * 142;
@@ -832,9 +842,12 @@
     let binderCurrentFullList = [];
     let binderIntersectionObserver = null;
 
-    // 1. 高速批次寫入 IndexedDB（單一 Transaction 一次過寫入多張卡，比逐張 await 快約 10 倍）
+    // 1. 高速批次寫入 IndexedDB（支援 v2 分離儲存：有大圖寫 ['cards','cardImages']，純欄位更新只寫 'cards'！）
     window.saveCardsBatchToDB = function(cardList, opts = {}) {
       if (!Array.isArray(cardList) || cardList.length === 0) return Promise.resolve(true);
+      if (typeof window.saveCardsBatchSplitCore === 'function') {
+        return window.saveCardsBatchSplitCore(cardList, opts);
+      }
       return window.runMainDbTx('cards', 'readwrite', (tx) => {
         const store = tx.objectStore('cards');
         cardList.forEach(c => {
@@ -843,15 +856,17 @@
       }, { actionLabel: '批次儲存拍立得', strict: Boolean(opts && opts.strict) });
     };
 
-    // 2. 建立單張仿真卡冊袋 DOM 節點（直接整合輕量縮圖與卡冊袋外觀，免除多層攔截重繪）
+    // 2. 建立單張仿真卡冊袋 DOM 節點（統一使用 Blob URL 輕量縮圖與 data-thumb-card-id 原地刷新）
     function createBinderCardSlotNode(card) {
-      const thumbSrc = (typeof chekiThumbMap !== 'undefined' &&
-                        typeof chekiThumbSigMap !== 'undefined' &&
-                        typeof getCardImageSignature === 'function' &&
-                        chekiThumbMap[card.id] &&
-                        chekiThumbSigMap[card.id] === getCardImageSignature(card.image))
-        ? chekiThumbMap[card.id]
-        : card.image;
+      const thumbSrc = typeof window.getCardDisplaySrc === 'function'
+        ? window.getCardDisplaySrc(card)
+        : ((typeof chekiThumbMap !== 'undefined' &&
+            typeof chekiThumbSigMap !== 'undefined' &&
+            typeof getCardImageSignature === 'function' &&
+            chekiThumbMap[card.id] &&
+            chekiThumbSigMap[card.id] === getCardImageSignature(card.image))
+            ? chekiThumbMap[card.id]
+            : (card.image || ''));
 
       const item = document.createElement('div');
       item.className = 'cheki-pocket-slot cursor-pointer group flex flex-col items-center';
@@ -859,7 +874,7 @@
       item.onclick = () => openInspectModal(card.id);
       item.innerHTML = `
         <div class="cheki-pocket-inner w-full aspect-[3/4] flex items-center justify-center p-1 relative">
-          <img src="${escHtml(thumbSrc)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain rounded-lg shadow-md group-active:scale-95 transition pointer-events-none">
+          <img src="${escHtml(thumbSrc)}" data-thumb-card-id="${escHtml(card.id)}" loading="lazy" decoding="async" draggable="false" class="max-h-full max-w-full object-contain rounded-lg shadow-md group-active:scale-95 transition pointer-events-none">
           ${card.fav ? '<span class="absolute top-2 right-2 text-base drop-shadow">⭐</span>' : ''}
         </div>
         <div class="pocket-label-upgraded w-full pt-1.5 mt-1 border-t border-zinc-100 flex flex-col items-center text-center">
@@ -1706,7 +1721,8 @@
       document.getElementById('flipVideoModal').classList.remove('hidden');
       document.getElementById('flipVideoRecordOverlay')?.classList.add('hidden');
 
-      flipVideoFrontImg = await loadImgPromise(card.image);
+      const fullImg = card.image || (typeof window.getCardFullImage === 'function' ? await window.getCardFullImage(card) : '');
+      flipVideoFrontImg = await loadImgPromise(fullImg);
       setupFlipVideoCanvasSize();
       startFlipVideoPreviewLoop();
     };
@@ -2209,7 +2225,18 @@
       }
 
       // 填充正背面內容
-      document.getElementById('gachaFrontImg').src = picked.image;
+      const gachaImgEl = document.getElementById('gachaFrontImg');
+      if (gachaImgEl) {
+        gachaImgEl.dataset.cardId = String(picked.id);
+        gachaImgEl.src = picked.image || (typeof window.getCardDisplaySrc === 'function' ? window.getCardDisplaySrc(picked) : '');
+        if (!picked.image && picked.hasExternalImage && typeof window.getCardFullImage === 'function') {
+          window.getCardFullImage(picked).then((fullImg) => {
+            if (fullImg && gachaImgEl.dataset.cardId === String(picked.id)) {
+              gachaImgEl.src = fullImg;
+            }
+          });
+        }
+      }
       document.getElementById('gachaBackDate').textContent = picked.date ? `📅 ${picked.date}` : '';
       document.getElementById('gachaBackLoc').textContent = picked.locationName ? `📍 ${picked.locationName}` : '';
       document.getElementById('gachaBackNote').textContent = picked.note || `✨ ${picked.member || 'Cheki'} 珍貴回憶 ✨`;
