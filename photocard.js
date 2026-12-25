@@ -1102,12 +1102,10 @@ window.PCApp = {
               ${slot.realImg ? `<span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-emerald-400 text-zinc-950 font-black text-[10px] shadow">✨ 實物真卡</span>` : ''}
             </div>
           </div>
-          <div class="pc-3d-face pc-3d-back absolute inset-0 ${borderCls} shadow-2xl" style="border-radius:${backRad}; opacity:0;">
-            <div class="w-full h-full overflow-hidden bg-gradient-to-br from-indigo-950 via-slate-900 to-zinc-950 relative flex flex-col items-center justify-center p-3 text-center" style="border-radius:${backRad};">
-              ${backSrc
-                ? `<img src="${backSrc}" draggable="false" class="w-full h-full object-cover pointer-events-none"><div class="pc-holo-glare"></div>`
-                : `<div class="text-3xl mb-1">🃏</div><p class="font-black text-xs text-sky-300">${this.esc(s.title)}</p><p class="text-[11px] font-bold text-zinc-400 mt-1">${numStr} · ${this.esc(slot.member)}</p><p class="text-[10px] text-zinc-500 mt-2">可於下方掃描獨立卡背<br>或設定系列共用卡背</p>`}
-            </div>
+          <div class="pc-3d-face pc-3d-back absolute inset-0 ${backSrc ? 'overflow-hidden shadow-2xl' : `${borderCls} shadow-2xl`}" style="border-radius:${backRad}; opacity:0;">
+            ${backSrc
+              ? `<div class="w-full h-full overflow-hidden relative flex items-center justify-center" style="border-radius:${backRad};"><img src="${backSrc}" draggable="false" class="w-full h-full object-cover pointer-events-none"><div class="pc-holo-glare"></div></div>`
+              : `<div class="w-full h-full overflow-hidden bg-gradient-to-br from-indigo-950 via-slate-900 to-zinc-950 relative flex flex-col items-center justify-center p-3 text-center" style="border-radius:${backRad};"><div class="text-3xl mb-1">🃏</div><p class="font-black text-xs text-sky-300">${this.esc(s.title)}</p><p class="text-[11px] font-bold text-zinc-400 mt-1">${numStr} · ${this.esc(slot.member)}</p><p class="text-[10px] text-zinc-500 mt-2">可於下方掃描獨立卡背<br>或設定系列共用卡背</p></div>`}
           </div>
         </div>
         <div class="flex items-center gap-2 mt-2.5">
@@ -2492,13 +2490,27 @@ Object.assign(PCApp, {
       const dw = Math.round(im.width * fit), dh = Math.round(im.height * fit);
       cv.width = dw + pad * 2; cv.height = dh + pad * 2;
       sc.quadRect = { x: pad, y: pad, w: dw, h: dh };
+      const rawParentW = cv.parentElement?.clientWidth || 0;
+      const maxCssW = rawParentW > 40
+        ? Math.min(290, rawParentW - 20)
+        : Math.min(290, Math.max(220, (window.innerWidth || 390) - 68));
+      const maxCssH = Math.max(220, Math.round((window.innerHeight || 760) * 0.44));
+      const cssScale = Math.min(maxCssW / cv.width, maxCssH / cv.height);
+      const cssW = Math.max(1, Math.round(cv.width * cssScale));
+      const cssH = Math.max(1, Math.round(cv.height * cssScale));
       cv.classList.remove('w-48');
-      cv.style.width = '100%'; cv.style.maxWidth = '290px'; cv.style.maxHeight = '42vh';
+      cv.style.width = `${cssW}px`;
+      cv.style.height = `${cssH}px`;
+      cv.style.maxWidth = '100%';
+      cv.style.maxHeight = '';
       cv.style.aspectRatio = `${cv.width} / ${cv.height}`;
     } else {
       cv.width = spec.preW; cv.height = spec.preH;
       cv.classList.add('w-48');
-      cv.style.width = ''; cv.style.maxWidth = ''; cv.style.maxHeight = '';
+      cv.style.width = '';
+      cv.style.height = '';
+      cv.style.maxWidth = '';
+      cv.style.maxHeight = '';
       cv.style.aspectRatio = spec.css;
     }
   },
@@ -3100,6 +3112,15 @@ Object.assign(PCApp, {
   bindScannerCanvasEvents() {
     const cv = document.getElementById('pcScanCanvas');
     if (!cv) return;
+    if (!this._scanResizeBound) {
+      this._scanResizeBound = true;
+      window.addEventListener('resize', () => {
+        const modal = document.getElementById('pcScanModal');
+        if (modal && !modal.classList.contains('hidden') && this.scanner?.cropMode === 'quad' && this.scanner?.rawPreviewImg) {
+          this.applyCanvasBoxForCurrentMode();
+        }
+      });
+    }
     const ptrs = new Map();
     let lastCenter = null, lastDist = 0, quadRaf = null;
 
@@ -3403,6 +3424,39 @@ Object.assign(PCApp, {
     }
   };
 
+  const AI_BACK_PRESETS = {
+    standard: {
+      label: '✨ 背面標準高清修復（保真字體・標誌首選）',
+      appPrompt: [
+        '請將這張實體小卡的「背面」進行超高清平面與印刷修復（Ultra-HD Card Back Print Restoration）。',
+        '【構圖與文字座標死鎖（極重要）】：必須保持與原圖 1:1 完全相同的長寬比例、排版比例與每個字母、日／英文標誌、版權小字、星形／圖案及手寫筆跡的像素座標！嚴禁放大、縮小、平移、裁切邊緣或自行添加外框／白邊。',
+        '【文字與標誌嚴格保真】：100% 忠實保留原本所有文字拼法、字型粗幼、Logo 造型、圖案紋理與簽名筆觸，絕不可改寫、漏字、錯拼或憑空生成任何不存在的字樣或裝飾。',
+        '【修復重點】：去除卡套反光、燈光白斑、不均勻陰影、灰塵、相機雜訊與印刷網紋，還原均勻純淨的底色與銳利清晰的文字／標誌／筆跡邊緣，維持無邊框滿版輸出。'
+      ].join('\n'),
+      apiPrompt: 'Ultra-HD graphic & print restoration of the BACK SIDE of a collectible idol photocard (logos, typography, copyright text, graphic motifs, and/or handwritten signatures). STRICT GEOMETRY & TEXT LOCK: Keep 1:1 identical aspect ratio, exact layout, exact pixel coordinates of every letter, logo, pattern, and ink stroke—DO NOT zoom, crop, shift, rewrite, alter, or misspell any text/logo/signature, and DO NOT add any border or frame. Remove sleeve glare, light hotspots, uneven shadows, dust, camera noise, and print halftone dots; restore clean uniform print tones and razor-sharp graphic/ink edges. Full-bleed, NO borders.'
+    },
+    signature: {
+      label: '✍️ 親簽／手寫筆跡強化（去反光・保真筆觸）',
+      appPrompt: [
+        '請將這張附有親筆簽名或手寫留言的小卡「背面」進行超高清修復（Ultra-HD Signed Card Back Restoration）。',
+        '【構圖與筆跡座標死鎖（極重要）】：必須保持與原圖 1:1 完全相同的長寬比例與所有簽名線條、留言文字及印刷標誌的像素座標！嚴禁放大、縮小、平移、裁切或自行加上外框。',
+        '【筆跡嚴格保真】：100% 鎖定每一筆手寫筆畫的粗幼、轉折、連筆、飛白與原本墨水顏色（如金漆、銀漆、黑筆或彩色馬克筆），絕不可抹平、重畫或改寫簽名與留言內容。',
+        '【修復重點】：清除光澤墨水與卡面上的燈光反光白點、雜訊及卡套霧感，令簽名線條與印刷文字銳利清晰、底色乾淨均勻，維持無邊框滿版輸出。'
+      ].join('\n'),
+      apiPrompt: 'Ultra-HD restoration of a signed collectible photocard BACK SIDE with handwritten ink signature and/or message plus printed text. STRICT STROKE & GEOMETRY LOCK: Keep 1:1 identical aspect ratio and exact pixel coordinates of every handwritten stroke, printed word, and logo—DO NOT zoom, crop, shift, smudge, alter, or redraw any signature stroke or letter, and DO NOT add borders. Preserve authentic ink color (metallic gold/silver/black/colored marker), thickness, and pressure texture. Remove overhead glare on glossy ink and card stock, dust, and noise. Full-bleed, NO borders.'
+    },
+    flatclean: {
+      label: '🎨 印刷底色均勻提亮（去暗角・去黃去灰）',
+      appPrompt: [
+        '請將這張小卡「背面」的印刷底色進行均勻潔淨化與超高清修復（Ultra-HD Flat Graphic Cleanup）。',
+        '【構圖與版面死鎖（極重要）】：必須保持與原圖 1:1 完全相同的長寬比例、所有文字、版權小字與 Logo 圖案的位置與比例！嚴禁縮放、裁切、平移或添加任何外框／黑邊／白邊。',
+        '【圖文保真】：100% 保留原本底色色相（如粉紫／粉藍／純白印刷色）及全部文字標誌原本形狀與拼法，絕不可改變配色或令小字糊掉／變形。',
+        '【修復重點】：徹底消除房間燈光造成的暗角、不均勻陰影、偏黃偏灰與紙紋顆粒，令背景色塊平滑均勻、文字與圖案邊緣俐落清晰，維持無邊框滿版輸出。'
+      ].join('\n'),
+      apiPrompt: 'Ultra-HD flat print cleanup of the BACK SIDE of a collectible idol photocard featuring solid or pastel graphic backgrounds with typography and logos. STRICT LAYOUT & TEXT LOCK: Keep 1:1 identical aspect ratio and exact pixel coordinates of all text, copyright micro-print, icons, and logos—DO NOT zoom, crop, shift, alter spelling, change brand hue, or add any border or frame. Eliminate uneven room shadows, camera vignetting, warm/yellow color cast, glare, and paper grain; restore smooth uniform background tones and crisp typography edges. Full-bleed, NO borders.'
+    }
+  };
+
   const AI_MODELS = [
     { id: 'gemini-3.1-flash-image', label: '⚡ Gemini 3.1 Flash Image（推薦・新一代高速高清）' },
     { id: 'gemini-3-pro-image', label: '👑 Gemini 3 Pro Image（旗艦精細）' },
@@ -3473,7 +3527,7 @@ Object.assign(PCApp, {
             <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
               <div>
                 <h3 class="font-black text-base leading-tight">✨ Gemini AI 小卡超高清化</h3>
-                <p class="text-[10px] font-bold text-zinc-500">自動鎖定原圖五官座標 · 去反光網點與前後無縫對比</p>
+                <p id="pcAiModalSubTitle" class="text-[10px] font-bold text-zinc-500">自動鎖定原圖五官座標 · 去反光網點與前後無縫對比</p>
               </div>
               <button type="button" onclick="PCApp.closeAiRemasterModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm shrink-0">✕</button>
             </div>
@@ -3502,16 +3556,16 @@ Object.assign(PCApp, {
                 <div class="space-y-0.5">
                   <div class="flex justify-between text-[10px] font-black text-zinc-300">
                     <span>◀ 原本掃描</span>
-                    <span>拉動檢視五官與細節對比</span>
+                    <span id="pcAiCompareHint">拉動檢視五官與細節對比</span>
                     <span class="text-emerald-300">AI 高清 ▶</span>
                   </div>
                   <input id="pcAiCompareRange" type="range" min="0" max="100" value="50" oninput="PCApp.updateAiCompareSplit(this.value)" class="w-full accent-emerald-400">
                 </div>
 
-                <!-- 🎯 五官座標自動對齊與微調面板 -->
+                <!-- 🎯 五官／背面版面座標自動對齊與微調面板 -->
                 <div class="rounded-xl bg-zinc-900/95 border border-white/15 p-2 space-y-1.5 text-[10px] font-black text-zinc-200">
                   <div class="flex items-center justify-between gap-1">
-                    <span class="text-emerald-300">🎯 五官對位微調（修正 AI 縮放/移位）</span>
+                    <span id="pcAiAlignTitle" class="text-emerald-300">🎯 五官對位微調（修正 AI 縮放/移位）</span>
                     <div class="flex items-center gap-1">
                       <button type="button" onclick="PCApp.runAutoAlignCurrentAi()" class="px-2 py-0.5 rounded bg-emerald-400 text-zinc-950 font-black">⚡ 自動對齊</button>
                       <button type="button" onclick="PCApp.resetAiAlignment()" class="px-1.5 py-0.5 rounded bg-white/15 text-white font-black">↺ 置中</button>
@@ -3556,15 +3610,15 @@ Object.assign(PCApp, {
                 <button type="button" onclick="PCApp.openGeminiWebApp()" class="py-1.5 px-2 rounded-xl bg-sky-100 border-2 border-cheki-dark font-black text-[10.5px] text-blue-950 active:scale-95">🌐 直接打開 Gemini</button>
               </div>
               <button type="button" onclick="document.getElementById('pcGeminiAppImportInput').click()" class="w-full py-2.5 px-3 rounded-2xl bg-amber-300 hover:bg-amber-400 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
-                <span>📥</span><span>步驟 2：匯入 Gemini 高清圖（自動對齊五官）</span>
+                <span>📥</span><span id="pcAiImportBtnText">步驟 2：匯入 Gemini 高清圖（自動對齊五官）</span>
               </button>
-              <p class="text-[10px] font-bold text-zinc-500 leading-snug">
+              <p id="pcAiStep2Hint" class="text-[10px] font-bold text-zinc-500 leading-snug">
                 💡 匯入後系統會自動計算五官邊緣座標修正 AI 縮放與移位；亦可拉動上方滑桿微調至中線完全無縫！
               </p>
             </div>
 
             <div id="pcAiResultActions" class="hidden grid grid-cols-2 gap-1.5">
-              <button type="button" onclick="PCApp.applyAiRemasterResult()" class="py-2.5 rounded-2xl bg-emerald-400 text-zinc-950 neo-btn font-black text-xs active:scale-95">✅ 套用此高清真卡</button>
+              <button type="button" id="pcAiApplyBtn" onclick="PCApp.applyAiRemasterResult()" class="py-2.5 rounded-2xl bg-emerald-400 text-zinc-950 neo-btn font-black text-xs active:scale-95">✅ 套用此高清真卡</button>
               <button type="button" onclick="PCApp.downloadAiPreviewPng()" class="py-2.5 rounded-2xl bg-sky-200 text-zinc-950 neo-btn font-black text-xs active:scale-95">⬇️ 直接下載 (.png)</button>
             </div>
 
@@ -3755,6 +3809,15 @@ Object.assign(PCApp, {
       if (sel && sel.value !== norm) sel.value = norm;
     },
 
+    getAiPresetsForSide(side = this.aiState.side) {
+      return side === 'back' ? AI_BACK_PRESETS : AI_PRESETS;
+    },
+
+    getActiveAiPreset() {
+      const presets = this.getAiPresetsForSide(this.aiState.side);
+      return presets[this.aiState.preset] || presets.standard;
+    },
+
     syncAiSelectorsUI() {
       const norm = normalizeAiModelId(this.aiState.model);
       if (norm !== this.aiState.model) {
@@ -3763,8 +3826,38 @@ Object.assign(PCApp, {
       }
       const mSel = document.getElementById('pcAiModelSelect');
       if (mSel) mSel.value = norm;
+
+      const isBack = this.aiState.side === 'back';
+      const presets = this.getAiPresetsForSide(this.aiState.side);
+      if (!presets[this.aiState.preset]) {
+        this.aiState.preset = 'standard';
+      }
       const pSel = document.getElementById('pcAiPresetSelect');
-      if (pSel && AI_PRESETS[this.aiState.preset]) pSel.value = this.aiState.preset;
+      if (pSel) {
+        const targetSideKey = isBack ? 'back' : 'front';
+        if (pSel._loadedSide !== targetSideKey) {
+          pSel.innerHTML = Object.entries(presets)
+            .map(([k, p]) => `<option value="${k}">${p.label}</option>`)
+            .join('');
+          pSel._loadedSide = targetSideKey;
+        }
+        pSel.value = this.aiState.preset;
+      }
+
+      const setTxt = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      };
+      setTxt('pcAiModalSubTitle', isBack
+        ? '自動鎖定背面文字、標誌與簽名座標 · 去反光均勻底色'
+        : '自動鎖定原圖五官座標 · 去反光網點與前後無縫對比');
+      setTxt('pcAiCompareHint', isBack ? '拉動檢視文字、底色與筆跡對比' : '拉動檢視五官與細節對比');
+      setTxt('pcAiAlignTitle', isBack ? '🎯 背面版面微調（修正 AI 縮放/移位）' : '🎯 五官對位微調（修正 AI 縮放/移位）');
+      setTxt('pcAiImportBtnText', isBack ? '步驟 2：匯入 Gemini 背面高清圖（自動對齊版面）' : '步驟 2：匯入 Gemini 高清圖（自動對齊五官）');
+      setTxt('pcAiStep2Hint', isBack
+        ? '💡 匯入後系統會自動計算文字與標誌邊緣座標修正 AI 縮放與移位；亦可拉動上方滑桿微調至中線完全無縫！'
+        : '💡 匯入後系統會自動計算五官邊緣座標修正 AI 縮放與移位；亦可拉動上方滑桿微調至中線完全無縫！');
+      setTxt('pcAiApplyBtn', isBack ? '✅ 套用此高清卡背' : '✅ 套用此高清真卡');
     },
 
     // 將修圖前原圖統一標準化為系列精確比例矩形，確保「傳送圖 / 對比左圖 / 對齊基準」100% 一致
@@ -3795,6 +3888,7 @@ Object.assign(PCApp, {
 
       this.aiState.slotIdx = slotIdx;
       this.aiState.side = side;
+      this.aiState.preset = 'standard';
       this.aiState.rawAiImg = null;
       this.aiState.align = { zoom: 1, shiftX: 0, shiftY: 0 };
       this.aiState.splitPct = 50;
@@ -3851,8 +3945,15 @@ Object.assign(PCApp, {
       const slot = s?.slots.find(x => x.idx === this.aiState.slotIdx);
       if (!s || !slot) return;
       this.aiState.side = side;
+      this.aiState.preset = 'standard';
       this.aiState.rawAiImg = null;
       this.aiState.align = { zoom: 1, shiftX: 0, shiftY: 0 };
+      const radPct = side === 'back' ? (slot.backRadiusPct ?? s.backRadiusPct) : slot.radiusPct;
+      const box = document.getElementById('pcAiCompareBox');
+      if (box) {
+        box.style.borderRadius = this.getSlotCssRadius(radPct, s);
+      }
+      this.syncAiSelectorsUI();
       await this.loadAiSideSource(s, slot, side);
     },
 
@@ -4084,7 +4185,9 @@ Object.assign(PCApp, {
       this.syncAiAlignSlidersUI();
       this.renderAiAfterPreviewCanvas();
       if (typeof window.triggerHaptic === 'function') window.triggerHaptic(12);
-      if (typeof window.showChekiToast === 'function') window.showChekiToast('🎯 已重新執行自動五官像素對齊！', 2400);
+      if (typeof window.showChekiToast === 'function') {
+        window.showChekiToast(this.aiState.side === 'back' ? '🎯 已重新執行背面文字與版面對齊！' : '🎯 已重新執行自動五官像素對齊！', 2400);
+      }
     },
 
     resetAiAlignment() {
@@ -4206,8 +4309,9 @@ Object.assign(PCApp, {
       const slot = s?.slots.find(x => x.idx === this.aiState.slotIdx);
       if (!s || !this.aiState.beforeDataUrl) return alert('找不到可傳送的小卡圖片！');
 
-      const preset = AI_PRESETS[this.aiState.preset] || AI_PRESETS.standard;
-      const baseName = `${this.safeFileName(s.title)}_${String(slot?.idx || 0).padStart(3, '0')}`;
+      const preset = this.getActiveAiPreset();
+      const sideSuffix = this.aiState.side === 'back' ? '_back' : '';
+      const baseName = `${this.safeFileName(s.title)}_${String(slot?.idx || 0).padStart(3, '0')}${sideSuffix}`;
 
       // iOS Safari 嚴格要求在點擊當下「零 await」內同步觸發 navigator.share()，否則 user activation 會即時失效！
       const copiedSync = this.copyTextSync(preset.appPrompt);
@@ -4228,7 +4332,10 @@ Object.assign(PCApp, {
         const canFileOnly = !canWithText && (typeof navigator.canShare !== 'function' || this.safeCanShare({ files: [syncParsed.file] }));
         if (canWithText || canFileOnly) {
           if (typeof window.showChekiToast === 'function') {
-            window.showChekiToast('📋 指令已複製！請點選 Gemini 並貼上指令 ✨', 4200);
+            window.showChekiToast(
+              this.aiState.side === 'back' ? '📋 背面修復指令已複製！請點選 Gemini 並貼上指令 ✨' : '📋 指令已複製！請點選 Gemini 並貼上指令 ✨',
+              4200
+            );
           }
           try {
             await navigator.share(
@@ -4253,7 +4360,10 @@ Object.assign(PCApp, {
         const res = syncParsed || await this.prepareCleanJpegFile(this.aiState.beforeDataUrl, baseName);
         this.triggerBlobDownload(res.blob, `${baseName}_for_Gemini.${syncParsed?.ext || 'jpg'}`);
         if (typeof window.showChekiToast === 'function') {
-          window.showChekiToast('📋 已複製保真指令並下載原圖！打開 Gemini App 上傳貼上即可', 4200);
+          window.showChekiToast(
+            this.aiState.side === 'back' ? '📋 已複製背面修復指令並下載原圖！打開 Gemini App 上傳貼上即可' : '📋 已複製保真指令並下載原圖！打開 Gemini App 上傳貼上即可',
+            4200
+          );
         }
       } catch (err) {
         alert('請改按下方「📋 複製指令＋存圖」手動上傳至 Gemini App！');
@@ -4264,12 +4374,15 @@ Object.assign(PCApp, {
       const s = this.getActiveSeries();
       const slot = s?.slots.find(x => x.idx === this.aiState.slotIdx);
       if (!s || !this.aiState.beforeDataUrl) return;
-      const preset = AI_PRESETS[this.aiState.preset] || AI_PRESETS.standard;
+      const preset = this.getActiveAiPreset();
       await this.copyTextReliable(preset.appPrompt);
-      const baseName = `${this.safeFileName(s.title)}_${String(slot?.idx || 0).padStart(3, '0')}`;
+      const sideSuffix = this.aiState.side === 'back' ? '_back' : '';
+      const baseName = `${this.safeFileName(s.title)}_${String(slot?.idx || 0).padStart(3, '0')}${sideSuffix}`;
       const { blob } = await this.prepareCleanJpegFile(this.aiState.beforeDataUrl, baseName);
       this.triggerBlobDownload(blob, `${baseName}_for_Gemini.jpg`);
-      if (typeof window.showChekiToast === 'function') window.showChekiToast('✅ 已複製保真指令並下載原圖！', 3600);
+      if (typeof window.showChekiToast === 'function') {
+        window.showChekiToast(this.aiState.side === 'back' ? '✅ 已複製背面修復指令並下載原圖！' : '✅ 已複製保真指令並下載原圖！', 3600);
+      }
     },
 
     openGeminiWebApp() { window.open('https://gemini.google.com/app', '_blank', 'noopener'); },
@@ -4315,7 +4428,11 @@ Object.assign(PCApp, {
       const overlay = document.getElementById('pcAiLoadingOverlay');
       const msgEl = document.getElementById('pcAiLoadingMsg');
       if (overlay) overlay.classList.remove('hidden');
-      if (msgEl) msgEl.textContent = '🎯 正在自動計算並對齊五官座標...';
+      if (msgEl) {
+        msgEl.textContent = this.aiState.side === 'back'
+          ? '🎯 正在自動計算並對齊背面文字與版面座標...'
+          : '🎯 正在自動計算並對齊五官座標...';
+      }
 
       await new Promise(r => setTimeout(r, 25));
       const objUrl = URL.createObjectURL(file);
@@ -4323,7 +4440,12 @@ Object.assign(PCApp, {
         await this.loadAndAutoAlignAiSource(objUrl, s);
         if (typeof window.triggerHaptic === 'function') window.triggerHaptic(16);
         if (typeof window.showChekiToast === 'function') {
-          window.showChekiToast('✨ 已匯入並自動對齊五官！可拉動滑桿檢視或微調', 3600);
+          window.showChekiToast(
+            this.aiState.side === 'back'
+              ? '✨ 已匯入並自動對齊背面版面！可拉動滑桿檢視文字與底色'
+              : '✨ 已匯入並自動對齊五官！可拉動滑桿檢視或微調',
+            3600
+          );
         }
       } catch (err) {
         alert('❌ 匯入失敗：' + (err.message || err));
@@ -4408,7 +4530,7 @@ Object.assign(PCApp, {
         ctx.drawImage(im, 0, 0, c.width, c.height);
         const b64 = c.toDataURL('image/jpeg', 0.93).split(',')[1];
 
-        const preset = AI_PRESETS[this.aiState.preset] || AI_PRESETS.standard;
+        const preset = this.getActiveAiPreset();
         const primaryModel = normalizeAiModelId(this.aiState.model);
         this.aiState.model = primaryModel;
         this.syncAiSelectorsUI?.();
@@ -4479,7 +4601,11 @@ Object.assign(PCApp, {
           );
         }
 
-        if (msgEl) msgEl.textContent = '🎯 正在自動對齊五官座標...';
+        if (msgEl) {
+          msgEl.textContent = this.aiState.side === 'back'
+            ? '🎯 正在自動對齊背面文字與版面座標...'
+            : '🎯 正在自動對齊五官座標...';
+        }
         await this.loadAndAutoAlignAiSource(rawOut, s);
         if (usedModel && usedModel !== primaryModel && typeof window.showChekiToast === 'function') {
           window.showChekiToast(`✨ 主選模型暫時受限，已自動改用 ${usedModel} 完成超高清重繪！`, 3800);
