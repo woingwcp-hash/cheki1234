@@ -19,6 +19,8 @@ window.PCApp = {
     justUnlockedIdx: -1,
     autoFlipSlotOnce: -1,
     openSlotIdx: -1,
+    detailSide: 'front', // 'front' | 'back'
+    detailExportOpen: false,
     lastChekiTab: 'desk'
   },
 
@@ -431,6 +433,79 @@ window.PCApp = {
         border-color: #475569 !important;
         color: #BE123C !important;
       }
+
+      .pc-side-dot { width: 6px; height: 6px; border-radius: 9999px; display: inline-block; flex-shrink: 0; }
+      details.pc-slot-more-details > summary { list-style: none; }
+      details.pc-slot-more-details > summary::-webkit-details-marker { display: none; }
+      details.pc-slot-more-details .pc-more-chevron { display: inline-block; transition: transform 0.2s ease; }
+      details.pc-slot-more-details[open] .pc-more-chevron { transform: rotate(180deg); }
+      #pcSlotModalBody button:disabled { cursor: not-allowed; }
+
+      body[data-dark="true"] #pcSlotModalBody {
+        background-color: #1E293B !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+        box-shadow: 3px 3px 0px #020617 !important;
+      }
+      body[data-dark="true"] #pcSlotModalBody .border-cheki-dark { border-color: #475569 !important; }
+      body[data-dark="true"] #pcSlotModalBody .pc-slot-panel,
+      body[data-dark="true"] #pcSlotModalBody .pc-side-switch,
+      body[data-dark="true"] #pcSlotModalBody #pcSlotExportPanel,
+      body[data-dark="true"] #pcSlotModalBody details.pc-slot-more-details {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] #pcSlotModalBody .pc-slot-panel input,
+      body[data-dark="true"] #pcSlotModalBody .pc-slot-panel textarea {
+        background-color: #1E293B !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] #pcSlotModalBody .pc-slot-panel .text-zinc-900,
+      body[data-dark="true"] #pcSlotModalBody .pc-slot-panel .text-zinc-700,
+      body[data-dark="true"] #pcSlotModalBody details.pc-slot-more-details > summary { color: #E2E8F0 !important; }
+      body[data-dark="true"] #pcSlotModalBody .text-zinc-600,
+      body[data-dark="true"] #pcSlotModalBody .text-zinc-500,
+      body[data-dark="true"] #pcSlotModalBody .text-zinc-400 { color: #94A3B8 !important; }
+      body[data-dark="true"] #pcSlotModalBody .pc-side-switch button:not(.bg-indigo-600) { color: #CBD5E1 !important; }
+      body[data-dark="true"] #pcSlotModalBody button.bg-zinc-50,
+      body[data-dark="true"] #pcSlotModalBody button.bg-zinc-100,
+      body[data-dark="true"] #pcSlotModalBody button.bg-white {
+        background-color: #1E293B !important;
+        border-color: #475569 !important;
+        color: #E2E8F0 !important;
+      }
+      body[data-dark="true"] #pcSlotModalBody button.bg-rose-50 {
+        background-color: rgba(190, 18, 60, 0.22) !important;
+        border-color: #FB7185 !important;
+        color: #FECDD3 !important;
+      }
+      body[data-dark="true"] #pcSlotModalBody button.bg-amber-50 {
+        background-color: rgba(217, 119, 6, 0.22) !important;
+        border-color: #FBBF24 !important;
+        color: #FDE68A !important;
+      }
+      body[data-dark="true"] #pcSlotModalBody button.bg-pink-50 {
+        background-color: rgba(236, 72, 153, 0.2) !important;
+        border-color: #F472B6 !important;
+        color: #FBCFE8 !important;
+      }
+      body[data-dark="true"] #pcSlotModalBody button.bg-indigo-100 {
+        background-color: rgba(99, 102, 241, 0.25) !important;
+        border-color: #818CF8 !important;
+        color: #E0E7FF !important;
+      }
+      body[data-dark="true"] #pcSlotModalBody button:disabled {
+        background-color: #1E293B !important;
+        border-color: #334155 !important;
+        color: #64748B !important;
+      }
+      body[data-dark="true"] #pcSlotModalBody .border-zinc-200 { border-color: #334155 !important; }
+      body[data-dark="true"] #pcSlotModalBody button.bg-amber-200,
+      body[data-dark="true"] #pcSlotModalBody button.bg-sky-100,
+      body[data-dark="true"] #pcSlotModalBody button.bg-sky-300,
+      body[data-dark="true"] #pcSlotModalBody button.bg-pink-100 { color: #18181B !important; }
 
       @media (max-width: 480px) {
         header button#topPcModeSwitchBtn { height: 32px !important; padding: 0 8px !important; font-size: 11px !important; border-radius: 12px !important; }
@@ -1022,6 +1097,82 @@ window.PCApp = {
   closeSlotModal() {
     document.getElementById('pcSlotModal')?.classList.add('hidden');
     this.state.openSlotIdx = -1;
+    this.state.detailSide = 'front';
+    this.state.detailExportOpen = false;
+    this._set3DCardFace = null;
+  },
+
+  buildSlotPrimaryActionsHtml(s, slot, activeSide, exportOpen) {
+    const isBack = activeSide === 'back';
+    const imgSrc = slot.realImg || slot.sampleImg;
+    const backSrc = slot.realBackImg || s.backImage;
+    const activeHasImg = isBack ? Boolean(backSrc) : Boolean(imgSrc);
+    const hasAnyDownload = Boolean(imgSrc || backSrc);
+
+    const scanBtn = isBack
+      ? `<button type="button" onclick="PCApp.openCardScanner(${slot.idx}, 'back')" class="py-2.5 px-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-200 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">✍️ ${slot.realBackImg ? '換獨立卡背' : '掃描獨立卡背'}</button>`
+      : `<button type="button" onclick="PCApp.openCardScanner(${slot.idx}, 'front')" class="py-2.5 px-2 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-400 to-sky-400 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">📸 ${slot.realImg ? '換正面真卡' : '掃描正面真卡'}</button>`;
+
+    const editBtn = activeHasImg
+      ? `<button type="button" onclick="PCApp.editSavedSlotImage(${slot.idx}, '${activeSide}')" class="py-2.5 px-2 rounded-xl bg-amber-200 hover:bg-amber-300 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">🎨 ${isBack ? '編輯背面調光' : '編輯正面調光'}</button>`
+      : `<button type="button" disabled class="py-2.5 px-2 rounded-xl bg-zinc-100 border-2 border-zinc-300 text-zinc-400 font-black text-xs flex items-center justify-center gap-1 opacity-70 whitespace-nowrap">🎨 ${isBack ? '尚無背面圖片' : '尚無正面圖片'}</button>`;
+
+    const aiBtn = activeHasImg
+      ? `<button type="button" onclick="PCApp.openAiRemasterModal(${slot.idx}, '${activeSide}')" class="py-2.5 px-2 rounded-xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">✨ ${isBack ? 'AI 背面高清化' : (slot.isAiHD ? 'AI 重新高清化' : 'AI 正面高清化')}</button>`
+      : `<button type="button" disabled class="py-2.5 px-2 rounded-xl bg-zinc-100 border-2 border-zinc-300 text-zinc-400 font-black text-xs flex items-center justify-center gap-1 opacity-70 whitespace-nowrap">✨ ${isBack ? '先掃背面再修' : '先掃正面再修'}</button>`;
+
+    const exportBtn = hasAnyDownload
+      ? `<button type="button" id="pcSlotExportToggleBtn" onclick="PCApp.toggleSlotExportPanel()" class="py-2.5 px-2 rounded-xl ${exportOpen ? 'bg-sky-300' : 'bg-sky-100 hover:bg-sky-200'} text-blue-950 neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">⬇️ 下載／匯出 <span id="pcSlotExportCaret">${exportOpen ? '▴' : '▾'}</span></button>`
+      : `<button type="button" disabled class="py-2.5 px-2 rounded-xl bg-zinc-100 border-2 border-zinc-300 text-zinc-400 font-black text-xs flex items-center justify-center gap-1 opacity-70 whitespace-nowrap">⬇️ 尚無可下載圖</button>`;
+
+    return `${scanBtn}${editBtn}${aiBtn}${exportBtn}`;
+  },
+
+  setSlotDetailSide(side, opts = {}) {
+    const s = this.getActiveSeries();
+    const slot = s?.slots.find(x => x.idx === this.state.openSlotIdx);
+    const targetSide = side === 'back' ? 'back' : 'front';
+    const prevSide = this.state.detailSide || 'front';
+    this.state.detailSide = targetSide;
+
+    const frontBtn = document.getElementById('pcSlotSideFrontBtn');
+    const backBtn = document.getElementById('pcSlotSideBackBtn');
+    const setTabBtn = (btn, active) => {
+      if (!btn) return;
+      btn.classList.toggle('bg-indigo-600', active);
+      btn.classList.toggle('text-white', active);
+      btn.classList.toggle('shadow-sm', active);
+      btn.classList.toggle('text-zinc-600', !active);
+    };
+    setTabBtn(frontBtn, targetSide === 'front');
+    setTabBtn(backBtn, targetSide === 'back');
+
+    const actionsWrap = document.getElementById('pcSlotPrimaryActions');
+    if (actionsWrap && s && slot) {
+      actionsWrap.innerHTML = this.buildSlotPrimaryActionsHtml(s, slot, targetSide, Boolean(this.state.detailExportOpen));
+    }
+
+    if (typeof this._set3DCardFace === 'function') {
+      if (prevSide !== targetSide && !opts.silent && typeof window.triggerHaptic === 'function') {
+        window.triggerHaptic(8);
+      }
+      this._set3DCardFace(targetSide === 'back', { immediate: Boolean(opts.immediate) });
+    }
+  },
+
+  toggleSlotExportPanel(forceOpen) {
+    const panel = document.getElementById('pcSlotExportPanel');
+    const btn = document.getElementById('pcSlotExportToggleBtn');
+    const caret = document.getElementById('pcSlotExportCaret');
+    const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !this.state.detailExportOpen;
+    this.state.detailExportOpen = nextOpen;
+    panel?.classList.toggle('hidden', !nextOpen);
+    if (btn) {
+      btn.classList.toggle('bg-sky-300', nextOpen);
+      btn.classList.toggle('bg-sky-100', !nextOpen);
+      btn.classList.toggle('hover:bg-sky-200', !nextOpen);
+    }
+    if (caret) caret.textContent = nextOpen ? '▴' : '▾';
   },
 
   captureOpenSlotDraft(slotIdx) {
@@ -1075,24 +1226,88 @@ window.PCApp = {
     const numStr = '#' + String(slot.idx).padStart(3, '0');
     const isLocked = slot.qty === 0 && !slot.realImg;
 
+    let activeSide;
+    if (opts?.side === 'front' || opts?.side === 'back') activeSide = opts.side;
+    else if (isSameOpenSlot && (this.state.detailSide === 'front' || this.state.detailSide === 'back')) activeSide = this.state.detailSide;
+    else activeSide = (!imgSrc && slot.realBackImg) ? 'back' : 'front';
+    this.state.detailSide = activeSide;
+    const isBackActive = activeSide === 'back';
+
+    const exportOpen = isSameOpenSlot ? Boolean(this.state.detailExportOpen) : false;
+    this.state.detailExportOpen = exportOpen;
+
     const borderCls = slot.qty > 0
       ? (slot.rarity === 'SIGN' ? 'pc-sign-border' : slot.rarity === 'HOLO' ? 'pc-holo-border' : 'bg-zinc-900 p-[2.5px]')
       : 'bg-zinc-400 p-[2.5px]';
     const foilHtml = slot.rarity === 'SIGN' ? '<div class="pc-sign-foil"></div>' : (slot.rarity === 'HOLO' ? '<div class="pc-holo-foil"></div>' : '');
 
+    const exportPanelHtml = (imgSrc || backSrc) ? (imgSrc ? `
+      <div id="pcSlotExportPanel" class="${exportOpen ? '' : 'hidden '}rounded-xl border-2 border-cheki-dark bg-sky-50 p-2 grid ${backSrc ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5">
+        <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'front')" class="py-2 px-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 border-2 border-cheki-dark font-black text-[11px] text-blue-950 active:scale-95 whitespace-nowrap">
+          ⬇️ ${slot.realImg ? '下載真卡' : '下載底圖'}
+        </button>
+        ${backSrc ? `
+          <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'back')" class="py-2 px-1.5 rounded-xl bg-white hover:bg-zinc-100 border-2 border-cheki-dark font-black text-[11px] text-zinc-800 active:scale-95 whitespace-nowrap">
+            ⬇️ 下載背面
+          </button>
+        ` : ''}
+        <button type="button" onclick="PCApp.downloadSlotShowcaseCard(${slot.idx})" class="py-2 px-1.5 rounded-xl bg-pink-100 hover:bg-pink-200 border-2 border-cheki-dark font-black text-[11px] text-pink-950 active:scale-95 whitespace-nowrap">
+          🖼️ ${backSrc ? '雙面紀念卡' : '收藏展示卡'}
+        </button>
+      </div>
+    ` : `
+      <div id="pcSlotExportPanel" class="${exportOpen ? '' : 'hidden '}rounded-xl border-2 border-cheki-dark bg-sky-50 p-2">
+        <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'back')" class="w-full py-2 px-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 border-2 border-cheki-dark font-black text-[11px] text-blue-950 active:scale-95 whitespace-nowrap">
+          ⬇️ 下載背面圖片
+        </button>
+      </div>
+    `) : '';
+
+    const manageBtns = [];
+    if (slot.realImg) {
+      manageBtns.push({ onclick: `PCApp.clearSlotRealImg(${slot.idx})`, cls: 'bg-zinc-100 text-rose-700', label: '↩️ 恢復預覽底圖' });
+    }
+    if (!slot.realImg && slot.realBackImg) {
+      manageBtns.push({ onclick: `PCApp.moveBackImgToFront(${slot.idx})`, cls: 'bg-indigo-100 text-indigo-900', label: '🔄 移作正面真卡' });
+    }
+    if (slot.realBackImg) {
+      manageBtns.push({ onclick: `PCApp.clearSlotBackImg(${slot.idx})`, cls: 'bg-rose-50 text-rose-700', label: '🗑️ 移除獨立卡背' });
+    }
+    if (slot.preAiRealImg) {
+      manageBtns.push({ onclick: `PCApp.undoSlotAiRemaster(${slot.idx}, 'front')`, cls: 'bg-amber-50 text-amber-900', label: '↩️ 還原正面 AI 前原圖' });
+    }
+    if (slot.preAiBackImg) {
+      manageBtns.push({ onclick: `PCApp.undoSlotAiRemaster(${slot.idx}, 'back')`, cls: 'bg-amber-50 text-amber-900', label: '↩️ 還原背面 AI 前原圖' });
+    }
+    const moreManageHtml = manageBtns.length ? `
+      <details id="pcSlotMoreManageDetails" class="pc-slot-more-details rounded-xl border-2 border-zinc-300 bg-zinc-50 px-2.5 py-1.5">
+        <summary class="flex items-center justify-between text-[11px] font-black text-zinc-700 cursor-pointer select-none py-0.5">
+          <span>⚙️ 更多管理與還原（${manageBtns.length} 項）</span>
+          <span class="pc-more-chevron text-[10px] text-zinc-400">▾</span>
+        </summary>
+        <div class="grid ${manageBtns.length > 1 ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5 pt-2">
+          ${manageBtns.map((b, i) => `
+            <button type="button" onclick="${b.onclick}" class="py-1.5 px-2 rounded-xl border-2 border-cheki-dark font-black text-[11px] active:scale-95 ${b.cls}${manageBtns.length > 1 && manageBtns.length % 2 === 1 && i === manageBtns.length - 1 ? ' col-span-2' : ''}">
+              ${b.label}
+            </button>
+          `).join('')}
+        </div>
+      </details>
+    ` : '';
+
     body.innerHTML = `
       <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
-        <div>
+        <div class="min-w-0 pr-2">
           <span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">${numStr} · 款式 ${this.esc(slot.variant)}</span>
-          <h4 class="font-black text-base mt-0.5">${this.esc(slot.member)}</h4>
+          <h4 class="font-black text-base mt-0.5 truncate">${this.esc(slot.member)}</h4>
         </div>
-        <button type="button" onclick="PCApp.closeSlotModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm">✕</button>
+        <button type="button" onclick="PCApp.closeSlotModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm shrink-0">✕</button>
       </div>
 
       <!-- 3D 全息傾斜與翻面舞台 -->
       <div id="pc3DTiltWrap" class="pc-3d-wrap py-1 flex flex-col items-center">
-        <div id="pc3DCardInner" class="pc-3d-card relative w-48 cursor-grab active:cursor-grabbing" style="aspect-ratio:${spec.css};">
-          <div class="pc-3d-face pc-3d-front absolute inset-0 ${borderCls} shadow-2xl" style="border-radius:${frontRad};">
+        <div id="pc3DCardInner" class="pc-3d-card relative w-48 cursor-grab active:cursor-grabbing" style="aspect-ratio:${spec.css};${isBackActive ? ' transform:rotateX(0deg) rotateY(180deg);' : ''}">
+          <div class="pc-3d-face pc-3d-front absolute inset-0 ${borderCls} shadow-2xl" style="border-radius:${frontRad}; opacity:${isBackActive ? '0' : '1'};">
             <div class="w-full h-full overflow-hidden bg-zinc-900 relative flex items-center justify-center" style="border-radius:${frontRad};">
               ${imgSrc
                 ? `<img src="${imgSrc}" draggable="false" class="w-full h-full object-cover pointer-events-none ${isLocked ? 'grayscale brightness-75 opacity-60' : ''}">`
@@ -1102,135 +1317,50 @@ window.PCApp = {
               ${slot.realImg ? `<span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-emerald-400 text-zinc-950 font-black text-[10px] shadow">✨ 實物真卡</span>` : ''}
             </div>
           </div>
-          <div class="pc-3d-face pc-3d-back absolute inset-0 ${backSrc ? 'overflow-hidden shadow-2xl' : `${borderCls} shadow-2xl`}" style="border-radius:${backRad}; opacity:0;">
+          <div class="pc-3d-face pc-3d-back absolute inset-0 ${backSrc ? 'overflow-hidden shadow-2xl' : `${borderCls} shadow-2xl`}" style="border-radius:${backRad}; opacity:${isBackActive ? '1' : '0'};">
             ${backSrc
               ? `<div class="w-full h-full overflow-hidden relative flex items-center justify-center" style="border-radius:${backRad};"><img src="${backSrc}" draggable="false" class="w-full h-full object-cover pointer-events-none"><div class="pc-holo-glare"></div></div>`
               : `<div class="w-full h-full overflow-hidden bg-gradient-to-br from-indigo-950 via-slate-900 to-zinc-950 relative flex flex-col items-center justify-center p-3 text-center" style="border-radius:${backRad};"><div class="text-3xl mb-1">🃏</div><p class="font-black text-xs text-sky-300">${this.esc(s.title)}</p><p class="text-[11px] font-bold text-zinc-400 mt-1">${numStr} · ${this.esc(slot.member)}</p><p class="text-[10px] text-zinc-500 mt-2">可於下方掃描獨立卡背<br>或設定系列共用卡背</p></div>`}
           </div>
         </div>
-        <div class="flex items-center gap-2 mt-2.5">
-          <span class="text-[10px] font-bold text-zinc-500">👆 手指拖曳 3D 傾斜賞閃膜</span>
-          <button type="button" id="pc3DFlipBtn" class="px-2.5 py-1 rounded-full bg-indigo-100 border-2 border-cheki-dark text-[11px] font-black text-indigo-900 active:scale-95">🔄 3D 翻面</button>
+        <div id="pcSlotSideSwitch" class="pc-side-switch inline-flex items-center p-1 rounded-full bg-zinc-100 border-2 border-cheki-dark mt-2.5 gap-1">
+          <button type="button" id="pcSlotSideFrontBtn" onclick="PCApp.setSlotDetailSide('front')" class="px-3.5 py-1 rounded-full text-[11px] font-black transition active:scale-95 ${!isBackActive ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-600'}">📸 正面</button>
+          <button type="button" id="pcSlotSideBackBtn" onclick="PCApp.setSlotDetailSide('back')" class="px-3.5 py-1 rounded-full text-[11px] font-black transition active:scale-95 inline-flex items-center gap-1 ${isBackActive ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-600'}">✍️ 背面${slot.realBackImg ? '<span class="pc-side-dot bg-emerald-400"></span>' : ''}</button>
         </div>
+        <p class="text-[10px] font-bold text-zinc-400 mt-1">👆 拖曳 3D 賞閃膜 · 切換正／背面同步更新下方操作</p>
       </div>
 
-      <!-- 掃描、圖片重編、AI 高清與下載操作區 -->
-      <div class="space-y-1.5">
-        <button type="button" onclick="PCApp.openCardScanner(${slot.idx}, 'front')" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 via-teal-400 to-sky-400 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
-          📸 ${slot.realImg ? '重新掃描 / 替換高清真卡' : '掃描實體真卡覆蓋底圖並點亮'}
-        </button>
-
-        <div class="grid ${slot.realImg ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5">
-          <button type="button" onclick="PCApp.openCardScanner(${slot.idx}, 'back')" class="py-2 rounded-xl bg-amber-100 border-2 border-cheki-dark font-black text-[11px] text-zinc-900 active:scale-95">
-            ✍️ ${slot.realBackImg ? '更換獨立簽名卡背' : '掃描此卡獨立卡背'}
-          </button>
-          ${slot.realImg ? `
-            <button type="button" onclick="PCApp.clearSlotRealImg(${slot.idx})" class="py-2 rounded-xl bg-zinc-100 border-2 border-cheki-dark font-black text-[11px] text-rose-700 active:scale-95">
-              ↩️ 恢復預覽底圖
-            </button>
-          ` : ''}
+      <!-- 掃描、調光、AI 高清與收合管理區 -->
+      <div class="space-y-2">
+        <div id="pcSlotPrimaryActions" class="grid grid-cols-2 gap-1.5">
+          ${this.buildSlotPrimaryActionsHtml(s, slot, activeSide, exportOpen)}
         </div>
-
-        ${slot.realBackImg ? (!slot.realImg ? `
-          <div class="grid grid-cols-2 gap-1.5">
-            <button type="button" onclick="PCApp.moveBackImgToFront(${slot.idx})" class="py-2 px-1.5 rounded-xl bg-indigo-100 border-2 border-cheki-dark font-black text-[11px] text-indigo-900 active:scale-95">
-              🔄 移作正面真卡
-            </button>
-            <button type="button" onclick="PCApp.clearSlotBackImg(${slot.idx})" class="py-2 px-1.5 rounded-xl bg-rose-50 border-2 border-cheki-dark font-black text-[11px] text-rose-700 active:scale-95">
-              🗑️ 移除獨立卡背
-            </button>
-          </div>
-        ` : `
-          <button type="button" onclick="PCApp.clearSlotBackImg(${slot.idx})" class="w-full py-1.5 rounded-xl bg-rose-50 border-2 border-cheki-dark font-black text-[11px] text-rose-700 active:scale-95">
-            🗑️ 移除獨立卡背
-          </button>
-        `) : ''}
-
-        ${(imgSrc || slot.realBackImg) ? `
-          <div class="grid ${(imgSrc && slot.realBackImg) ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5 pt-0.5">
-            ${imgSrc ? `
-              <button type="button" onclick="PCApp.editSavedSlotImage(${slot.idx}, 'front')" class="py-2 px-2 rounded-xl bg-amber-200 hover:bg-amber-300 border-2 border-cheki-dark font-black text-[11px] text-zinc-950 active:scale-95">
-                🎨 編輯正面圖片（調光/圓角/重裁）
-              </button>
-            ` : ''}
-            ${slot.realBackImg ? `
-              <button type="button" onclick="PCApp.editSavedSlotImage(${slot.idx}, 'back')" class="py-2 px-2 rounded-xl bg-amber-100 hover:bg-amber-200 border-2 border-cheki-dark font-black text-[11px] text-zinc-900 active:scale-95">
-                🎨 編輯背面圖片${!imgSrc ? '（調光/圓角/重裁）' : ''}
-              </button>
-            ` : ''}
-          </div>
-
-          ${imgSrc ? `
-            <button type="button" onclick="PCApp.openAiRemasterModal(${slot.idx}, 'front')" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
-              <span>✨</span><span>${slot.isAiHD ? 'Gemini AI 重新高清化 / 換模式' : 'Gemini AI 超高清化（去反光・保真五官）'}</span>
-            </button>
-          ` : `
-            <button type="button" onclick="PCApp.openAiRemasterModal(${slot.idx}, 'back')" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
-              <span>✨</span><span>Gemini AI 背面超高清化（去反光・保真簽名）</span>
-            </button>
-          `}
-        ` : ''}
-
-        ${(slot.preAiRealImg || slot.preAiBackImg) ? `
-          <div class="grid ${(slot.preAiRealImg && slot.preAiBackImg) ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5">
-            ${slot.preAiRealImg ? `
-              <button type="button" onclick="PCApp.undoSlotAiRemaster(${slot.idx}, 'front')" class="py-1.5 px-2 rounded-xl bg-amber-50 border-2 border-cheki-dark text-amber-900 font-black text-[11px] active:scale-95">
-                ↩️ 還原正面 AI 前原圖
-              </button>
-            ` : ''}
-            ${slot.preAiBackImg ? `
-              <button type="button" onclick="PCApp.undoSlotAiRemaster(${slot.idx}, 'back')" class="py-1.5 px-2 rounded-xl bg-amber-50 border-2 border-cheki-dark text-amber-900 font-black text-[11px] active:scale-95">
-                ↩️ 還原背面 AI 前原圖
-              </button>
-            ` : ''}
-          </div>
-        ` : ''}
-
-        ${(imgSrc || backSrc) ? (imgSrc ? `
-          <div class="pt-1 border-t border-zinc-200 grid ${backSrc ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5">
-            <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'front')" class="py-2 px-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 border-2 border-cheki-dark font-black text-[11px] text-blue-950 active:scale-95">
-              ⬇️ ${slot.realImg ? '下載真卡' : '下載底圖'}
-            </button>
-            ${backSrc ? `
-              <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'back')" class="py-2 px-1.5 rounded-xl bg-white hover:bg-zinc-100 border-2 border-cheki-dark font-black text-[11px] text-zinc-800 active:scale-95">
-                ⬇️ 下載背面
-              </button>
-            ` : ''}
-            <button type="button" onclick="PCApp.downloadSlotShowcaseCard(${slot.idx})" class="py-2 px-1.5 rounded-xl bg-pink-100 hover:bg-pink-200 border-2 border-cheki-dark font-black text-[11px] text-pink-950 active:scale-95">
-              🖼️ ${backSrc ? '雙面紀念卡' : '收藏展示卡'}
-            </button>
-          </div>
-        ` : `
-          <div class="pt-1 border-t border-zinc-200">
-            <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'back')" class="w-full py-2 px-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 border-2 border-cheki-dark font-black text-[11px] text-blue-950 active:scale-95">
-              ⬇️ 下載背面圖片
-            </button>
-          </div>
-        `) : ''}
+        ${exportPanelHtml}
+        ${moreManageHtml}
       </div>
 
-      <!-- 持有數量、稀有度與求換標記 -->
-      <div class="rounded-2xl border-2 border-cheki-dark bg-white p-3 space-y-2.5 text-xs">
-        <div class="flex items-center justify-between">
-          <span class="font-black">📦 持有張數（0 為未點亮鎖定）</span>
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="PCApp.adjustSlotQty(${slot.idx}, -1)" class="w-8 h-8 rounded-xl bg-zinc-100 neo-btn font-black text-sm">－</button>
-            <span class="font-black text-base w-8 text-center text-cheki-accent">×${slot.qty}</span>
-            <button type="button" onclick="PCApp.adjustSlotQty(${slot.idx}, 1)" class="w-8 h-8 rounded-xl bg-amber-200 neo-btn font-black text-sm">＋</button>
+      <!-- 持有數量、求換標記與稀有度（緊湊版） -->
+      <div class="pc-slot-panel rounded-2xl border-2 border-cheki-dark bg-white p-2.5 space-y-2 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <span class="font-black text-[11px]">📦 持有</span>
+            <button type="button" onclick="PCApp.adjustSlotQty(${slot.idx}, -1)" class="w-7 h-7 rounded-lg bg-zinc-100 neo-btn font-black text-sm flex items-center justify-center">－</button>
+            <span class="font-black text-sm w-8 text-center text-cheki-accent">×${slot.qty}</span>
+            <button type="button" onclick="PCApp.adjustSlotQty(${slot.idx}, 1)" class="w-7 h-7 rounded-lg bg-amber-200 neo-btn font-black text-sm flex items-center justify-center">＋</button>
           </div>
+          <button type="button" onclick="PCApp.setSlotMeta(${slot.idx}, 'wish', ${!slot.wish})" class="px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark font-black text-[11px] active:scale-95 whitespace-nowrap ${slot.wish ? 'bg-pink-500 text-white' : 'bg-pink-50 text-pink-800'}">
+            ${slot.wish ? '💖 優先求換中' : '🤍 標記求換'}
+          </button>
         </div>
-        <div class="grid grid-cols-3 gap-1.5 pt-1">
+        <div class="grid grid-cols-3 gap-1.5">
           ${[['N', '🤍 普通卡'], ['HOLO', '🌈 全息閃'], ['SIGN', '✍️ 親簽金卡']].map(([rKey, rLab]) => `
-            <button type="button" onclick="PCApp.setSlotMeta(${slot.idx}, 'rarity', '${rKey}')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black text-[11px] ${slot.rarity === rKey ? 'bg-indigo-500 text-white' : 'bg-zinc-50'}">${rLab}</button>
+            <button type="button" onclick="PCApp.setSlotMeta(${slot.idx}, 'rarity', '${rKey}')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black text-[11px] active:scale-95 ${slot.rarity === rKey ? 'bg-indigo-500 text-white' : 'bg-zinc-50'}">${rLab}</button>
           `).join('')}
         </div>
-        <button type="button" onclick="PCApp.setSlotMeta(${slot.idx}, 'wish', ${!slot.wish})" class="w-full py-2 rounded-xl border-2 border-cheki-dark font-black ${slot.wish ? 'bg-pink-500 text-white' : 'bg-pink-50 text-pink-800'}">
-          ${slot.wish ? '💖 已標記為「優先求換 (求)」' : '🤍 標記為「優先求換 (求)」'}
-        </button>
       </div>
 
       <!-- 小卡資料與筆記編輯區 -->
-      <div class="rounded-2xl border-2 border-cheki-dark bg-white p-3 space-y-2 text-xs">
+      <div class="pc-slot-panel rounded-2xl border-2 border-cheki-dark bg-white p-3 space-y-2 text-xs">
         <div class="flex items-center justify-between">
           <span class="font-black text-zinc-900">📝 編輯小卡資料與筆記</span>
           ${hasUnsavedDraft
@@ -1277,36 +1407,52 @@ window.PCApp = {
   },
 
   bind3DTiltCard(slotIdx) {
+    const initialSide = this.state.detailSide || 'front';
+    const shouldAutoFlip = this.state.autoFlipSlotOnce === slotIdx;
+    if (shouldAutoFlip) this.state.autoFlipSlotOnce = -1;
+
     const card = document.getElementById('pc3DCardInner');
-    const flipBtn = document.getElementById('pc3DFlipBtn');
-    if (!card) return;
+    if (!card) {
+      this._set3DCardFace = null;
+      return;
+    }
 
     const faces = card.querySelectorAll('.pc-3d-face');
-    let flipped = false;
+    let flipped = initialSide === 'back';
     let active = false;
+    let flipTimer = null;
 
     const applyTransform = (rx, ry, px, py) => {
       card.style.transform = `rotateX(${rx.toFixed(1)}deg) rotateY(${((flipped ? 180 : 0) + ry).toFixed(1)}deg)`;
-      card.style.setProperty('--px', `${px}%`);
-      card.style.setProperty('--py', `${py}%`);
+      card.style.setProperty?.('--px', `${px}%`);
+      card.style.setProperty?.('--py', `${py}%`);
     };
 
-    if (flipBtn) {
-      flipBtn.onclick = () => {
-        flipped = !flipped;
-        if (typeof window.triggerHaptic === 'function') window.triggerHaptic(8);
-        card.classList.remove('is-tilting');
-        applyTransform(0, 0, 50, 50);
-        flipBtn.textContent = flipped ? '🔄 翻回正面' : '🔄 3D 翻面';
-        setTimeout(() => {
+    const setFace = (toBack, opts = {}) => {
+      flipped = Boolean(toBack);
+      if (flipTimer) {
+        clearTimeout(flipTimer);
+        flipTimer = null;
+      }
+      card.classList.remove('is-tilting');
+      applyTransform(0, 0, 50, 50);
+      if (opts.immediate) {
+        if (faces[0]) faces[0].style.opacity = flipped ? '0' : '1';
+        if (faces[1]) faces[1].style.opacity = flipped ? '1' : '0';
+      } else {
+        flipTimer = setTimeout(() => {
+          flipTimer = null;
           if (faces[0]) faces[0].style.opacity = flipped ? '0' : '1';
           if (faces[1]) faces[1].style.opacity = flipped ? '1' : '0';
         }, 130);
-      };
-      if (this.state.autoFlipSlotOnce === slotIdx) {
-        this.state.autoFlipSlotOnce = -1;
-        setTimeout(() => flipBtn.click(), 160);
       }
+    };
+
+    this._set3DCardFace = setFace;
+    setFace(flipped, { immediate: true });
+
+    if (shouldAutoFlip && !flipped) {
+      setTimeout(() => this.setSlotDetailSide('back', { silent: true }), 160);
     }
 
     const onMove = (e) => {
@@ -1425,7 +1571,7 @@ window.PCApp = {
       this.renderDex();
       return;
     }
-    this.onSlotClick(slotIdx);
+    this.onSlotClick(slotIdx, { side: (slot.realImg || slot.sampleImg) ? 'front' : 'back' });
     this.renderDex();
     if (typeof window.showChekiToast === 'function') window.showChekiToast('🗑️ 已移除此格獨立背面圖片！');
   },
@@ -1470,7 +1616,7 @@ window.PCApp = {
       this.renderDex();
       return;
     }
-    this.onSlotClick(slotIdx);
+    this.onSlotClick(slotIdx, { side: 'front' });
     this.renderDex();
     if (typeof window.showChekiToast === 'function') window.showChekiToast('✨ 已移至正面真卡並點亮圖鑑！');
   },
@@ -3901,7 +4047,7 @@ Object.assign(PCApp, {
         box.style.aspectRatio = spec.css;
         box.style.borderRadius = this.getSlotCssRadius(radPct, s);
       }
-      document.getElementById('pcAiSideBar')?.classList.toggle('hidden', !slot.realBackImg);
+      document.getElementById('pcAiSideBar')?.classList.toggle('hidden', !(slot.realBackImg || s.backImage));
 
       this.syncAiSelectorsUI();
       const kInp = document.getElementById('pcAiKeyInput');
