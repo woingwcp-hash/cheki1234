@@ -1,7 +1,7 @@
 # ChekiPocket v1.0.0 — Google Play Store Release Guide
 
 > **App ID**: `com.chekipocket.app`  
-> **Version**: `1.0.0` (`versionCode: 1`)  
+> **Version**: `1.0.1` (`versionCode: 2`)  
 > **Monetization**: Free (no ads, no IAP in v1.0)  
 > **Privacy Policy URL**: `https://woingwcp-hash.github.io/cheki1234/privacy.html`  
 > **Support Email**: `support@chekipocket.app`
@@ -221,3 +221,40 @@ For personal Google Play Developer accounts registered after November 2023, Goog
      - *How did you recruit testers?* Friends & fellow live-event collectors across HK/TW/JP/US testing real hardware.
      - *Feedback received & changes made?* Verified offline performance in basement venues, Android hardware back-button stacked modal closing, Edge-to-Edge status bar padding, and native Share sheet JSON export.
      - *Why is your app ready for production?* Zero crash reports, all core features work completely offline, and privacy disclosures match data handling 1:1.
+
+---
+
+## 7. Publishing Updates (`v1.0.1` / `versionCode 2+`)
+
+> **CRITICAL**: Do **NOT** re-run `scripts/gen-upload-keystore.sh` for updates. Always sign updates with the **same** `chekipocket-upload.jks` and `keystore.properties` that signed `v1.0.0`.
+
+### Step 7A: Pull Latest Code & Build Signed `.aab` (on the machine holding your keystore)
+```bash
+git pull origin main
+npm install
+npm run android:bundle
+```
+Upload `android/app/build/outputs/bundle/release/app-release.aab` (`versionCode: 2`, `versionName: "1.0.1"`) to **Play Console → Testing → Closed testing → Create new release** (updating during the 14-day closed test does **not** reset the 14-day timer).
+
+### Step 7B: Ready-to-Paste `v1.0.1` Release Notes ("What's new")
+
+- **繁體中文（`zh-TW` / `zh-HK`）**：
+```text
+• 修正拍照後按確定偶爾彈回首頁的問題（改用內建相機優先、加強記憶體解碼保護與草稿自動還原）。
+• 頂部工具列新增常駐「🌐」中／日／英快速語言切換掣，並將語言選項移至設定視窗第一頁頂部。
+• 全面優化桌布流暢度：改用 Blob 輕量縮圖快取、視口裁剪與分批漸進渲染，並新增 50／100／全部、最愛及相簿篩選列，大量相片同樣順滑流暢。
+```
+
+- **日本語（`ja-JP`）**：
+```text
+• 撮影確定後にホームへ戻ってしまう不具合を修正（アプリ内カメラ優先・省メモリデコード・下書き自動復元）。
+• ヘッダーに「🌐」言語切替ボタン（繁中／日本語／English）を常設し、設定モーダルの1ページ目上部にも配置。
+• デスク画面の動作を大幅に高速化：Blobサムネイルキャッシュ、ビューポートカリング、段階的描画、および 50／100／すべて・お気に入り・アルバム絞り込みバーを追加。
+```
+
+- **English（`en-US`）**：
+```text
+• Fixed an issue where confirming a captured photo could bounce back to Home (in-app camera first, safer memory decoding, and draft auto-recovery).
+• Added an always-visible header 🌐 quick language picker (Traditional Chinese / Japanese / English) and moved the switcher to the top of Settings Tab 1.
+• Major Desk performance upgrade: Blob thumbnail caching, viewport culling, progressive rendering, batch saves, and a smart 50 / 100 / All, Favorites & Album filter bar.
+```

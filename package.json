@@ -1,6 +1,6 @@
 {
   "name": "chekipocket",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "ChekiPocket — Offline-first Idol Cheki & Photocard Binder (Web PWA + Android Capacitor 8)",
   "scripts": {
