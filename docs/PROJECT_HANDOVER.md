@@ -1,0 +1,83 @@
+# ChekiPocket — Project Handover & Engineering Guide
+
+Last updated: `2026-12-26` (baseline commit: `c3e326a`)
+
+## 1. Project Overview & Live URLs
+- **Name**: ChekiPocket (`chekipocket`, `v1.0.1` / Android `versionCode 2`)
+- **Type**: Offline-first Idol Cheki & Photocard Binder — **Web PWA + Capacitor 8 Android wrapper**
+- **Repository**: `woingwcp-hash/cheki1234` (`main` branch, public repo)
+- **Live PWA (auto-deploys on `git push origin main`)**: `https://woingwcp-hash.github.io/cheki1234/`
+- **Companion Android Release Guide**: [`docs/PLAY_STORE_RELEASE_GUIDE.md`](./PLAY_STORE_RELEASE_GUIDE.md)
+
+## 2. Repository & Module Architecture
+- **`index.html`** (< 1,500 lines): App shell loading **exact 8 synchronous modules** in strict order:
+  1. `./js/cheki-i18n.js` — trilingual dictionary (`zh-Hant` / `ja` / `en`, 100% key parity)
+  2. `./js/cheki-core.js` — IndexedDB v2 engine, thumbnail cache, card CRUD, unified `blob:` display helpers
+  3. `./js/cheki-native-bridge.js` — Web no-op / Capacitor Android bridge (`Camera`, `Filesystem`, `Share`, `App`, `StatusBar`)
+  4. `./js/cheki-cheer-tags.js` — cheer tags & batch/venue helpers
+  5. `./js/cheki-remaster-poster.js` — remaster/poster export pipelines
+  6. `./js/cheki-ui-pro.js` — Desk/Binder/Calendar/Stats UI, Dark Mode CSS overrides, search/filter bar
+  7. `./js/cheki-stats-batch.js` — statistics, analytics & batch operations
+  8. `./js/cheki-sync-ledger.js` — Google Drive incremental sync & ledger backup
+  - Followed by deferred **`photocard.js`** (Photocard Dex v2.0 + Slicer + Quad Scanner + Gemini AI HD + Export/Trade/Backup) and **`oshi-showcase.js`**.
+  - Deterministic startup registers **26 `ChekiBootstrap.register(...)` plugins** (no legacy `setTimeout` boot chains).
+- **`assets/tailwind.css`**: Precompiled local Tailwind CSS (NO online CDN; source config in `tailwind.config.js`).
+- **`sw.js`**: Offline Service Worker (`.nojekyll` enabled for GitHub Pages). Current cache: **`chekipocket-offline-v10`**.
+- **`scripts/prepare-web-dist.mjs`**: Allowlists only runtime web files (`index.html`, `privacy.html`, `manifest.json`, `sw.js`, `photocard.js`, `oshi-showcase.js`, `js/`, `assets/`) into `dist/` for Capacitor Android sync (`docs/`, `tests/`, `store-assets/` are excluded from `dist/`).
+- **`tests/`**: Portable Node verification runner (`npm test` → `tests/run-all.mjs`) running syntax checks + all 16 `tests/verify_*.mjs` suites.
+
+## 3. Storage & Performance Architecture
+- **Cheki (`ChekiPocketDB`, `DB_VERSION = 2`)**:
+  - Split object stores: `cards` (lightweight metadata), `cardImages` (full-res lazy-loaded images with bounded LRU `FULL_IMG_LRU_MAX = 12`), `cardThumbs` (per-card thumbnails rendered via unified `window.getCardDisplaySrc(card)` `blob:` URLs across all 5 tabs), `meta`.
+  - Atomic background v1 → v2 migration + single-transaction batch writes (120-card benchmark reduced `cards` JSON/RAM from `11.97 MB` → `72.5 KB`, cold start `254 ms`).
+- **Photocard (`ChekiPocket_PhotocardDB`, `v1`)**:
+  - `series` object store containing slots & images.
+  - Bounded 250-entry in-memory LRU `blob:` thumbnail cache (`PCApp.getSlotThumbSrc`) for fast Dex grid rendering + `evictSeriesThumbCache` + `cleanRedundantCaches()`.
+
+## 4. Completed Milestones (through `c3e326a`)
+- **`e29f2ed`**: Fixes #3–#13 (IndexedDB error/retry handling, storage slimming, iOS < 18 pixel filter fallback, dark mode fixes, XSS escaping, modular 8-script split, offline PWA).
+- **`b8b0f21` / `f49edc3` / `da97a5d` / `aef8a94` / `f2ecb05`**: Play Store `v1.0.0` → `v1.0.1` (`versionCode 2`) packaging, trilingual `zh-Hant`/`ja`/`en`, privacy policy, Capacitor 8 Android wrapper, in-app camera + draft recovery, header language picker, `.nojekyll`.
+- **`354f1ce` → `3388035`**: Cheki Desk & Storage v2 split-store overhaul (`blob:` thumbnails, viewport culling, progressive render, batch IDB saves).
+- **`dfe08d0`**: Photocard quad scanner aspect-ratio preservation, borderless full-bleed back card, dedicated back-side Gemini HD prompts.
+- **`40f420c`**: Photocard Detail Modal consolidation (linked Front/Back 3D switcher, 2×2 action grid, collapsible export & management drawers, compact ownership card, Dark Mode).
+- **`19437ef`**: Gemini AI Remaster modal 2-step simplification (Apply bar moved right below preview, auto-collapsed workflow/align drawers, direct drag-on-preview compare, Dark Mode).
+- **`c3e326a`**: 4-worker Swarm optimization & QA repair:
+  - Fixed P0 camera reload bug (`restorePendingCameraSession` checking `state.seriesList` instead of `state.series`, with legacy mock fallback).
+  - Simplified Dex header (3 high-frequency buttons + collapsible `#pcDexToolsDetails`).
+  - Added Fast Count Mode (`toggleQuickCountMode` / `quickAdjustSlotQty` with `＋1` tap, `－`, `🔍`), cross-series search (`#pcCrossSearchInput` / XSS-escaped results), and 250-entry LRU thumbnail cache.
+  - Simplified Slicer (default `grid` mode, auto-prefilled Rows/Cols, collapsed gap/trim drawer, fixed empty-state canvas squish) & Scanner (2-button capture row, collapsed ratio/mode & advanced sliders).
+  - Upgraded Trade Sheet (persisted `pc_trade_note`, `onlyMarked` filter + empty-state canvas) & simplified Backup modal (`#pcBackupAdvancedDetails` + `#pcBackupAdvBadge`).
+  - Completed Dark Mode coverage across all 9 `#pc*Modal` modals and new controls (fixed `#pcQuickCountBanner` opaque contrast, duplicate WebKit search cancel button, Trade column button padding).
+
+## 5. Non-Negotiable Engineering Invariants
+1. **Local Tailwind CSS only**: Never add Tailwind CDN. Verify any new utility class exists in `assets/tailwind.css` before using it (or write custom CSS inside `#pcDexCleanStyle` / rebuild `assets/tailwind.css`).
+2. **Modular Script & Bootstrap Contract**: Keep exact 8 `./js/cheki-*.js` `<script>` tags in `index.html` and exact 26 `ChekiBootstrap.register(...)` plugins.
+3. **Photocard DOM Contracts**:
+   - Keep `id="pcDownloadCenterModal"` directly after `#pcAiRemasterModal` and before `#pcTradeModal`.
+   - Render `id="pcClearSeriesBackBtn"` inside `renderDex()` only when `s.backImage` exists.
+   - Preserve scanner/AI element IDs checked by `tests/verify_camera_fix.mjs`, `tests/verify_fix6.mjs`, `tests/verify_fix7.mjs`, `tests/verify_photocard_fixes.mjs`, and `tests/verify_pc_swarm.mjs`.
+4. **Privacy, Trademark & XSS Safety**:
+   - Never commit personal names, personal default profiles, or disallowed trademarks into web files (`tests/verify_playstore.mjs` enforces this using base64-encoded guards so the public repo stays clean).
+   - Always escape dynamic user data in `innerHTML` (`this.esc(...)` / `escapeHtml`).
+   - Maintain 100% `zh-Hant` / `ja` / `en` key parity in `js/cheki-i18n.js`.
+5. **Release & Git Hygiene**:
+   - Every web code change must bump `sw.js` `CACHE_NAME` (`chekipocket-offline-vN`) and run `npm run cap:sync`.
+   - Never commit `node_modules/`, `dist/`, `*.jks`, `*.keystore`, `keystore.properties`, `android/app/build/`, `*.apk`, `*.aab`, or `android/app/src/main/assets/public`.
+
+## 6. Verification & Release SOP
+```bash
+# 1. Run JS syntax checks + all 16 Node test suites
+npm test
+
+# 2. Rebuild allowlisted web bundle and sync Android Capacitor assets
+npm run cap:sync
+
+# 3. For UI changes, verify in mobile headless browser (412x915, Light & Dark Mode, 0 app console errors)
+# 4. Commit only intended source/docs/tests files, then push:
+git push origin main   # auto-deploys GitHub Pages PWA (refresh twice to pick up new SW cache)
+```
+
+## 7. Next Planned Priorities (Backlog)
+- **Photocard IndexedDB v2 split storage**: Mirror `ChekiPocketDB` v2 (split `seriesMeta`, `slotImages`, `slotThumbs`) for smooth handling of 100+ HD scanned photocards.
+- **Photocard trilingual coverage**: Wire remaining hardcoded Traditional Chinese labels inside `photocard.js` modals to `js/cheki-i18n.js` (`zh-Hant` / `ja` / `en`).
+- **Play Store production release**: Sign & upload release AAB following [`docs/PLAY_STORE_RELEASE_GUIDE.md`](./PLAY_STORE_RELEASE_GUIDE.md).

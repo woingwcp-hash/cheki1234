@@ -4,6 +4,7 @@
   "private": true,
   "description": "ChekiPocket — Offline-first Idol Cheki & Photocard Binder (Web PWA + Android Capacitor 8)",
   "scripts": {
+    "test": "node tests/run-all.mjs",
     "prepare:web": "node scripts/prepare-web-dist.mjs",
     "cap:sync": "npm run prepare:web && npx cap sync android",
     "android:debug": "npm run cap:sync && ANDROID_HOME=${ANDROID_HOME:-/opt/android-sdk} ./android/gradlew -p android assembleDebug",
