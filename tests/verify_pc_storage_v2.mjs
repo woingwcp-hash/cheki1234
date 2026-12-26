@@ -389,7 +389,8 @@ const PCApp = ctx.PCApp;
 assert.ok(PCApp, 'PCApp should exist');
 
 // 1. SW version & i18n trilingual keys
-assert.ok(swSource.includes("chekipocket-offline-v11"), 'sw.js must use chekipocket-offline-v11');
+const swVerMatch = swSource.match(/const CACHE_NAME = 'chekipocket-offline-v(\d+)';/);
+assert.ok(swVerMatch && Number(swVerMatch[1]) >= 11, `sw.js CACHE_NAME must be >= v11, got ${swVerMatch?.[0]}`);
 for (const key of ['pc.showLabels', 'pc.saveAndScanNext', 'pc.renameGroupTitle']) {
   const hits = i18nSource.match(new RegExp(`'${key.replace('.', '\\.')}':`, 'g')) || [];
   assert.equal(hits.length, 3, `i18n key ${key} must exist in all 3 locales (found ${hits.length})`);

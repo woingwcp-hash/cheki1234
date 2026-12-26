@@ -2113,8 +2113,26 @@
         #binderGrid.cols-4-mode > div .mt-1 p:not(:first-child) { display: none; }
 
         /* 桌布省記憶體模式：關閉 285 張相同時開啟 3D 雙面圖層，避免手機 Chrome 爆 VRAM 破圖 */
+        #tab-desk {
+          position: relative;
+          z-index: 0;
+          isolation: isolate;
+        }
         #deskCanvas {
+          position: relative;
+          z-index: 0;
+          isolation: isolate;
           contain: layout paint;
+        }
+        #backupModal,
+        #editCardModal,
+        #countdownModal {
+          isolation: isolate;
+        }
+        body.cheki-modal-open #deskCardsLayer,
+        body:has(:is(#backupModal, #cloudSyncModal, #oshiLedgerModal, #luckyGachaModal, #countdownModal, #editCardModal, #inspectModal, #chekiPosterModal, #milestoneHallModal, #statsWrappedModal, #idolReportCardModal, #flipVideoModal, #createChekiSetModal, #slotCardPickerModal, #quickMoveAlbumsModal, #batchAlbumPickerModal, #batchTagModal, #batchEditCardsModal, #showcaseCardModal, #liveCameraModal, #cropperModal, #flashcardModal):not(.hidden)) #deskCardsLayer {
+          visibility: hidden !important;
+          will-change: auto !important;
         }
         #deskCardsLayer {
           contain: layout style;
@@ -2342,8 +2360,83 @@
       }).join('');
     }
 
+    const FULLSCREEN_MODAL_IDS = [
+      'backupModal', 'cloudSyncModal', 'oshiLedgerModal', 'luckyGachaModal',
+      'countdownModal', 'editCardModal', 'inspectModal', 'chekiPosterModal',
+      'milestoneHallModal', 'statsWrappedModal', 'idolReportCardModal', 'flipVideoModal',
+      'createChekiSetModal', 'slotCardPickerModal', 'quickMoveAlbumsModal',
+      'batchAlbumPickerModal', 'batchTagModal', 'batchEditCardsModal',
+      'showcaseCardModal', 'liveCameraModal', 'cropperModal', 'flashcardModal',
+    ];
+
+    window.syncDeskModalPauseState = function() {
+      const body = document.body;
+      if (!body || !body.classList) return false;
+      const anyOpen = FULLSCREEN_MODAL_IDS.some(id => {
+        const el = document.getElementById(id);
+        return Boolean(el && !el.classList.contains('hidden'));
+      });
+      body.classList.toggle('cheki-modal-open', anyOpen);
+      return anyOpen;
+    };
+
+    function bindDeskModalPauseObservers() {
+      window.syncDeskModalPauseState();
+      if (typeof MutationObserver !== 'function' || !document.body) return;
+      if (window._deskModalObserverBound) return;
+      window._deskModalObserverBound = true;
+
+      const observed = typeof WeakSet === 'function' ? new WeakSet() : null;
+      const classObs = new MutationObserver(() => {
+        window.syncDeskModalPauseState();
+      });
+
+      const attachIfModal = (el) => {
+        if (!el || el.nodeType !== 1) return;
+        if (FULLSCREEN_MODAL_IDS.includes(el.id)) {
+          if (observed) {
+            if (observed.has(el)) return;
+            observed.add(el);
+          }
+          try {
+            classObs.observe(el, { attributes: true, attributeFilter: ['class'] });
+          } catch (_) {}
+        }
+      };
+
+      FULLSCREEN_MODAL_IDS.forEach(id => attachIfModal(document.getElementById(id)));
+
+      const bodyObs = new MutationObserver((mutations) => {
+        let sawNewModal = false;
+        for (const m of mutations) {
+          if (!m.addedNodes) continue;
+          for (const node of m.addedNodes) {
+            if (!node || node.nodeType !== 1) continue;
+            if (FULLSCREEN_MODAL_IDS.includes(node.id)) {
+              attachIfModal(node);
+              sawNewModal = true;
+            } else if (typeof node.querySelector === 'function') {
+              FULLSCREEN_MODAL_IDS.forEach(id => {
+                const hit = node.id === id ? node : node.querySelector(`#${id}`);
+                if (hit) {
+                  attachIfModal(hit);
+                  sawNewModal = true;
+                }
+              });
+            }
+          }
+        }
+        if (sawNewModal) window.syncDeskModalPauseState();
+      });
+
+      try {
+        bodyObs.observe(document.body, { childList: true });
+      } catch (_) {}
+    }
+
     function initPerformanceAndBinderUpgrade() {
       injectSmoothPerformanceStyles();
+      bindDeskModalPauseObservers();
 
       const origGetFiltered = window.getFilteredCards;
       if (typeof origGetFiltered === 'function' && !origGetFiltered._wrappedForSort) {

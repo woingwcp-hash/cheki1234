@@ -22,7 +22,7 @@ Last updated: `2026-12-26` (baseline commit: `c013e02` + PhotocardDB v2 & UX upg
   - Followed by deferred **`photocard.js`** (Photocard Dex v2.0 + Slicer + Quad Scanner + Gemini AI HD + Export/Trade/Backup) and **`oshi-showcase.js`**.
   - Deterministic startup registers **26 `ChekiBootstrap.register(...)` plugins** (no legacy `setTimeout` boot chains).
 - **`assets/tailwind.css`**: Precompiled local Tailwind CSS (NO online CDN; source config in `tailwind.config.js`).
-- **`sw.js`**: Offline Service Worker (`.nojekyll` enabled for GitHub Pages). Current cache: **`chekipocket-offline-v11`**.
+- **`sw.js`**: Offline Service Worker (`.nojekyll` enabled for GitHub Pages). Current cache: **`chekipocket-offline-v12`**.
 - **`scripts/prepare-web-dist.mjs`**: Allowlists only runtime web files (`index.html`, `privacy.html`, `manifest.json`, `sw.js`, `photocard.js`, `oshi-showcase.js`, `js/`, `assets/`) into `dist/` for Capacitor Android sync (`docs/`, `tests/`, `store-assets/` are excluded from `dist/`).
 - **`tests/`**: Portable Node verification runner (`npm test` → `tests/run-all.mjs`) running syntax checks + all 17 `tests/verify_*.mjs` suites.
 
@@ -35,7 +35,7 @@ Last updated: `2026-12-26` (baseline commit: `c013e02` + PhotocardDB v2 & UX upg
   - Atomic silent v1 → v2 migration (`migratePhotocardV1ToV2`), `metaOnly` fast saves (0 `slotBlobs`/`slotThumbs` writes for qty/wish/rarity/rename/note updates), targeted saves (`dirtySlotIdx`, `dirtySeriesBack`, `removedSlotIdxs`), bounded LRU hydration (`MAX_HYDRATED_SLOTS = 16`, keeps currently open slot hydrated), orphan cleanup on slot/series deletion, v2-aware cache stats/cleanup (`getRedundantCacheStatsAsync`), and 100% v1-compatible full JSON export & Google Drive sync (`buildFullSeriesForExport`).
   - 30-card Chrome 158 benchmark: `series` metadata shrunk **`1.45 MB` → `10.3 KB` (`-99.3%`)**; Node v2 mock benchmark: `-99.8%`.
 
-## 4. Completed Milestones (through PhotocardDB v2 & UX upgrades)
+## 4. Completed Milestones (through Desk modal GPU compositing fix)
 - **`e29f2ed`**: Fixes #3–#13 (IndexedDB error/retry handling, storage slimming, iOS < 18 pixel filter fallback, dark mode fixes, XSS escaping, modular 8-script split, offline PWA).
 - **`b8b0f21` / `f49edc3` / `da97a5d` / `aef8a94` / `f2ecb05`**: Play Store `v1.0.0` → `v1.0.1` (`versionCode 2`) packaging, trilingual `zh-Hant`/`ja`/`en`, privacy policy, Capacitor 8 Android wrapper, in-app camera + draft recovery, header language picker, `.nojekyll`.
 - **`354f1ce` → `3388035`**: Cheki Desk & Storage v2 split-store overhaul (`blob:` thumbnails, viewport culling, progressive render, batch IDB saves).
@@ -50,13 +50,16 @@ Last updated: `2026-12-26` (baseline commit: `c013e02` + PhotocardDB v2 & UX upg
   - Upgraded Trade Sheet (persisted `pc_trade_note`, `onlyMarked` filter + empty-state canvas) & simplified Backup modal (`#pcBackupAdvancedDetails` + `#pcBackupAdvBadge`).
   - Completed Dark Mode coverage across all `#pc*Modal` modals and new controls (fixed `#pcQuickCountBanner` opaque contrast, duplicate WebKit search cancel button, Trade column button padding).
 - **`c013e02`**: Handover doc (`docs/PROJECT_HANDOVER.md`), portable `tests/` runner (`npm test`), privacy-safe test sanitization, and `chekipocket-handover` skill.
-- **PhotocardDB v2 & UX Upgrades (`sw.js` `v11`, `17/17` tests)**:
+- **`f4b2709`**: PhotocardDB v2 & UX Upgrades (`sw.js` `v11`, `17/17` tests):
   - Upgraded `ChekiPocket_PhotocardDB` to `v2` split storage (`series`, `slotBlobs`, `slotThumbs`) with silent migration, `metaOnly` fast saves, 16-slot LRU hydration, real-vs-sample thumb guard, orphan cleanup, v2 cache cleanup/stats, and 100% v1-compatible full JSON export & Google Drive sync.
   - Added Detail Modal `◀` / `▶` Prev/Next card navigation (`stepOpenSlot` with unsaved-draft prompt).
   - Added Scanner `⏭️ 儲存並掃下一張` continuous scanning (`saveScannedCard({ scanNext: true })` / `findNextScanSlot`).
   - Added member name + variant label pills & toggles (`#pcPosterShowLabelsCb`, `#pcTradeShowLabelsCb`) on Showcase Poster and Trade Sheet canvases.
   - Added inline Dark-Mode-friendly `#pcRenameGroupModal` (retaining `prompt()` fallback when modal is absent) and fixed `#pcEditSeriesModal` / `#pcRenameGroupModal` backdrop utility (`bg-black/85`).
   - Fixed stale Gemini fallback alert text (`備用：存圖＋複製指令`) and added trilingual `zh-Hant`/`ja`/`en` keys (`pc.showLabels`, `pc.saveAndScanNext`, `pc.renameGroupTitle`).
+- **Desk Modal GPU Compositing Fix (`sw.js` `v12`)**:
+  - Isolated `#tab-desk` / `#deskCanvas` (`position: relative; z-index: 0; isolation: isolate;`) and paused `#deskCardsLayer` paint/GPU tiles (`visibility: hidden !important`) via `body.cheki-modal-open` (plus `:has()` fallback and lightweight `MutationObserver` in `window.syncDeskModalPauseState`) whenever any of the 22 full-screen modals is open — excluding `#deskBgModal` so live Desk preview stays visible.
+  - Removed permanent `forwards` transform pinning on `.tab-enter-active`, `modalSpringPop` (ending at `transform: none`), and `.cheki-popover-anim`; removed `backdrop-blur-[1px]` from `#topMoreToolsModalWrap` backdrop; cleared identity `transform` on `#deskCardsLayer` at default `(pan=0, zoom=100)`.
 
 ## 5. Non-Negotiable Engineering Invariants
 1. **Local Tailwind CSS only**: Never add Tailwind CDN. Verify any new utility class exists in `assets/tailwind.css` before using it (or write custom CSS inside `#pcDexCleanStyle` / rebuild `assets/tailwind.css`).

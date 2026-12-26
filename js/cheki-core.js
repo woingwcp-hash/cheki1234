@@ -707,8 +707,13 @@
       const chekiPanX = deskBgConfig.panX || 0;
       const chekiPanY = deskBgConfig.panY || 0;
       if (cardsLayer) {
-        cardsLayer.style.transformOrigin = '0 0';
-        cardsLayer.style.transform = `translate3d(${chekiPanX}px, ${chekiPanY}px, 0) scale(${chekiZoomRatio})`;
+        if (chekiZoomRatio === 1 && chekiPanX === 0 && chekiPanY === 0) {
+          cardsLayer.style.transformOrigin = '';
+          cardsLayer.style.transform = '';
+        } else {
+          cardsLayer.style.transformOrigin = '0 0';
+          cardsLayer.style.transform = `translate3d(${chekiPanX}px, ${chekiPanY}px, 0) scale(${chekiZoomRatio})`;
+        }
       }
       if (chekiZoomVal !== _lastZoomDisplayVal) {
         _lastZoomDisplayVal = chekiZoomVal;

@@ -751,12 +751,12 @@
           to   { opacity: 1; transform: translateY(0) scale(1); }
         }
         .tab-enter-active {
-          animation: tabFadeSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          animation: tabFadeSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
         }
 
         @keyframes modalSpringPop {
           0%   { opacity: 0; transform: translateY(18px) scale(0.95); }
-          100% { opacity: 1; transform: translateY(0) scale(1); }
+          100% { opacity: 1; transform: none; }
         }
         #editCardModal:not(.hidden) > div,
         #countdownModal:not(.hidden) > div,
@@ -764,7 +764,7 @@
         #chekiPosterModal:not(.hidden) > div,
         #milestoneHallModal:not(.hidden) > div,
         #createChekiSetModal:not(.hidden) > div {
-          animation: modalSpringPop 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          animation: modalSpringPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
         }
 
         /* 🧭 底部導覽列選中膠囊高光特效 */

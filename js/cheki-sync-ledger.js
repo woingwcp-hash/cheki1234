@@ -3330,7 +3330,7 @@
           to   { opacity: 1; transform: translateY(0) scale(1); }
         }
         .cheki-popover-anim {
-          animation: chekiPopoverIn 0.16s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          animation: chekiPopoverIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
         }
       `;
       document.head.appendChild(st);
@@ -3365,7 +3365,7 @@
       wrap.id = 'topMoreToolsModalWrap';
       wrap.className = 'hidden fixed inset-0 z-[125]';
       wrap.innerHTML = `
-        <div onclick="closeTopMoreToolsMenu()" class="absolute inset-0 bg-black/20 backdrop-blur-[1px]"></div>
+        <div onclick="closeTopMoreToolsMenu()" class="absolute inset-0 bg-black/25"></div>
         <div id="topMoreToolsCard" class="cheki-popover-anim fixed top-16 right-3 w-72 max-w-[calc(100vw-1.5rem)] bg-[#FFF9FB] text-zinc-900 rounded-3xl neo-box p-3 space-y-2.5 shadow-2xl">
           <div class="flex items-center justify-between border-b-2 border-cheki-dark pb-1.5 px-0.5">
             <span data-i18n="more.title" class="text-xs font-black text-zinc-800">🧰 更多應援工具與設定</span>

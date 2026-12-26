@@ -12,7 +12,8 @@ const indexHtml = fs.readFileSync(path.join(repoDir, 'index.html'), 'utf8');
 // ---------------------------------------------------------------------------
 // 0. Static invariants (SW cache version, module scripts, modal order, dark CSS)
 // ---------------------------------------------------------------------------
-assert.match(swJs, /const CACHE_NAME = 'chekipocket-offline-v11';/, 'sw.js CACHE_NAME must be chekipocket-offline-v11');
+const swVerMatch = swJs.match(/const CACHE_NAME = 'chekipocket-offline-v(\d+)';/);
+assert.ok(swVerMatch && Number(swVerMatch[1]) >= 11, `sw.js CACHE_NAME must be >= v11, got ${swVerMatch?.[0]}`);
 
 const moduleScripts = [...indexHtml.matchAll(/<script src="\.\/js\/cheki-[^"]+\.js"><\/script>/g)].map(m => m[0]);
 assert.equal(moduleScripts.length, 8, `index.html must keep exact 8 cheki-* module scripts, got ${moduleScripts.length}`);

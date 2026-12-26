@@ -260,7 +260,7 @@ const sandbox = {
     readyState: 'complete',
     activeElement: null,
     head: { appendChild() {} },
-    body: { appendChild() {} },
+    body: { appendChild() {}, classList: makeClassList() },
     getElementById: (id) => elMap.get(id) || null,
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -492,5 +492,56 @@ assert.equal(customImg._srcSetCount, 1, `Expected customImg.src assigned exactly
 const beforeRevoke = revokedBlobUrls.length;
 sandbox.revokeChekiThumbBlob(10);
 assert.ok(revokedBlobUrls.length > beforeRevoke || !sandbox.getChekiThumbDisplayUrl({ id: 10, image: cards300[9].image }), 'Expected revokeChekiThumbBlob to clear cached thumb/blob');
+
+// Test 9: Desk GPU compositing pause & modal stacking-context isolation (prevents Android Chromium tile eviction)
+const syncLedgerJs = fs.readFileSync(path.join(repoDir, 'js/cheki-sync-ledger.js'), 'utf8');
+assert.match(swJs, /const CACHE_NAME = 'chekipocket-offline-v12';/, 'Expected sw.js CACHE_NAME === chekipocket-offline-v12');
+assert.ok(/#tab-desk\s*\{[^}]*isolation:\s*isolate;/.test(remasterJs), 'Expected #tab-desk isolation: isolate');
+assert.ok(/#tab-desk\s*\{[^}]*z-index:\s*0;/.test(remasterJs), 'Expected #tab-desk z-index: 0');
+assert.ok(/#deskCanvas\s*\{[^}]*isolation:\s*isolate;/.test(remasterJs), 'Expected #deskCanvas isolation: isolate');
+assert.ok(/#deskCanvas\s*\{[^}]*z-index:\s*0;/.test(remasterJs), 'Expected #deskCanvas z-index: 0');
+assert.ok(/body\.cheki-modal-open #deskCardsLayer[\s\S]*visibility:\s*hidden\s*!important/.test(remasterJs), 'Expected body.cheki-modal-open #deskCardsLayer visibility: hidden !important');
+
+assert.equal(/\.tab-enter-active\s*\{[^}]*forwards/.test(uiProJs), false, '.tab-enter-active must not pin transform with forwards');
+assert.equal(/modalSpringPop[^;]*forwards/.test(uiProJs), false, 'modalSpringPop must not pin transform with forwards');
+assert.equal(/chekiPopoverIn[^;]*forwards/.test(syncLedgerJs), false, 'chekiPopoverIn must not pin transform with forwards');
+assert.equal(/id="topMoreToolsModalWrap"[\s\S]{0,300}backdrop-blur/.test(syncLedgerJs), false, '#topMoreToolsModalWrap backdrop must not use backdrop-blur');
+
+// Default (pan=0, zoom=100) must clear transform; zoomed/panned must apply translate3d/scale
+vm.runInContext(`
+  deskBgConfig.zoom = 100; deskBgConfig.panX = 0; deskBgConfig.panY = 0;
+  applyDeskCardsTransformFast();
+`, ctx);
+assert.equal(cardsLayer.style.transform, '', 'Default pan=0/zoom=100 must clear #deskCardsLayer transform');
+vm.runInContext(`
+  deskBgConfig.zoom = 120; deskBgConfig.panX = 10; deskBgConfig.panY = -5;
+  applyDeskCardsTransformFast();
+`, ctx);
+assert.ok(cardsLayer.style.transform.includes('translate3d(10px, -5px, 0) scale(1.2)'), `Expected transform when zoomed/panned, got ${cardsLayer.style.transform}`);
+
+// syncDeskModalPauseState() behavior: #backupModal pauses Desk, #deskBgModal does NOT
+const modalPauseSnippet = extractSection(
+  remasterJs,
+  'const FULLSCREEN_MODAL_IDS = [',
+  'function bindDeskModalPauseObservers()'
+);
+vm.runInContext(modalPauseSnippet, ctx);
+assert.equal(typeof sandbox.syncDeskModalPauseState, 'function', 'Expected window.syncDeskModalPauseState');
+const backupEl = getEl('backupModal');
+const deskBgEl = getEl('deskBgModal');
+backupEl.classList.add('hidden');
+deskBgEl.classList.add('hidden');
+assert.equal(sandbox.syncDeskModalPauseState(), false);
+assert.equal(sandbox.document.body.classList.contains('cheki-modal-open'), false);
+deskBgEl.classList.remove('hidden');
+assert.equal(sandbox.syncDeskModalPauseState(), false, '#deskBgModal must keep Desk visible for live preview');
+assert.equal(sandbox.document.body.classList.contains('cheki-modal-open'), false);
+backupEl.classList.remove('hidden');
+assert.equal(sandbox.syncDeskModalPauseState(), true, '#backupModal must activate cheki-modal-open');
+assert.equal(sandbox.document.body.classList.contains('cheki-modal-open'), true);
+backupEl.classList.add('hidden');
+deskBgEl.classList.add('hidden');
+assert.equal(sandbox.syncDeskModalPauseState(), false, 'Closing #backupModal must clear cheki-modal-open');
+assert.equal(sandbox.document.body.classList.contains('cheki-modal-open'), false);
 
 console.log('ALL_DESK_PERF_NODE_ASSERTIONS_PASSED');
