@@ -236,10 +236,470 @@ window.PCApp = {
   },
 
   // --------------------------------------------------------------------------
-  // IndexedDB 讀寫層（與 v1 100% 兼容，具備完整 onerror / onabort / onblocked / 空間防錯）
+  // IndexedDB v2 分倉讀寫層（series 輕量 metadata / slotBlobs 按需高清圖 / slotThumbs 持久縮圖）
   // --------------------------------------------------------------------------
+  PC_DB_VERSION: 2,
+  SERIES_IMG_FIELDS: ['backImage', 'backRawRectImg', 'backScanSrcImg'],
+  SLOT_IMG_FIELDS: ['sampleImg', 'realImg', 'realBackImg', 'rawRectImg', 'rawRectBackImg', 'scanSrcImg', 'scanSrcBackImg', 'preAiRealImg', 'preAiBackImg'],
+  MAX_HYDRATED_SLOTS: 16,
+  _hydratedSlotKeys: [],
+  _persistedThumbUrls: new Map(),
+  _v2MigrationRunning: false,
   _initDbPromise: null,
   _lastDbError: null,
+
+  seriesBlobKey(seriesId, field) {
+    return `${String(seriesId)}|__series__|${field}`;
+  },
+
+  slotBlobKey(seriesId, slotIdx, field) {
+    return `${String(seriesId)}|${Number(slotIdx)}|${field}`;
+  },
+
+  slotThumbKey(seriesId, slotIdx) {
+    return `${String(seriesId)}|${Number(slotIdx)}`;
+  },
+
+  hasSeriesImg(s, field) {
+    if (!s || !field) return false;
+    if (s[field]) return true;
+    return Boolean(s._imgFlags?.[field] && !s._clearedFields?.[field]);
+  },
+
+  hasSlotImg(sl, field) {
+    if (!sl || !field) return false;
+    if (sl[field]) return true;
+    return Boolean(sl._imgFlags?.[field] && !sl._clearedFields?.[field]);
+  },
+
+  setSeriesImgField(s, field, val) {
+    if (!s || !field) return;
+    if (!s._imgFlags || typeof s._imgFlags !== 'object') s._imgFlags = {};
+    if (!s._clearedFields || typeof s._clearedFields !== 'object') s._clearedFields = {};
+    if (val) {
+      s[field] = val;
+      s._imgFlags[field] = true;
+      delete s._clearedFields[field];
+    } else {
+      if (field === 'backImage') s.backImage = '';
+      else delete s[field];
+      s._imgFlags[field] = false;
+      s._clearedFields[field] = true;
+    }
+  },
+
+  setSlotImgField(sl, field, val) {
+    if (!sl || !field) return;
+    if (!sl._imgFlags || typeof sl._imgFlags !== 'object') sl._imgFlags = {};
+    if (!sl._clearedFields || typeof sl._clearedFields !== 'object') sl._clearedFields = {};
+    if (val) {
+      sl[field] = val;
+      sl._imgFlags[field] = true;
+      delete sl._clearedFields[field];
+    } else {
+      if (field === 'realImg' || field === 'realBackImg' || field === 'sampleImg') sl[field] = '';
+      else delete sl[field];
+      sl._imgFlags[field] = false;
+      sl._clearedFields[field] = true;
+    }
+  },
+
+  _seriesHasInlineImages(s) {
+    if (!s) return false;
+    for (const f of this.SERIES_IMG_FIELDS) {
+      if (typeof s[f] === 'string' && s[f].length > 0) return true;
+    }
+    const slots = Array.isArray(s.slots) ? s.slots : [];
+    for (const sl of slots) {
+      if (!sl) continue;
+      for (const f of this.SLOT_IMG_FIELDS) {
+        if (typeof sl[f] === 'string' && sl[f].length > 0) return true;
+      }
+    }
+    return false;
+  },
+
+  _revokeThumbUrl(url) {
+    if (url && typeof url === 'string' && url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }
+  },
+
+  revokeSeriesPersistedThumbs(seriesId) {
+    const prefix = `${String(seriesId)}|`;
+    for (const [k, url] of this._persistedThumbUrls.entries()) {
+      if (k.startsWith(prefix)) {
+        this._persistedThumbUrls.delete(k);
+        this._revokeThumbUrl(url);
+      }
+    }
+    this._hydratedSlotKeys = this._hydratedSlotKeys.filter(k => !k.startsWith(prefix));
+  },
+
+  setPersistedThumbEntry(k, val) {
+    const prev = this._persistedThumbUrls.get(k);
+    if (!val) {
+      this._persistedThumbUrls.delete(k);
+      this._revokeThumbUrl(prev);
+      return;
+    }
+    let nextUrl = '';
+    if (typeof val === 'string') {
+      nextUrl = val;
+    } else if (typeof Blob !== 'undefined' && val instanceof Blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      nextUrl = URL.createObjectURL(val);
+    }
+    if (!nextUrl) return;
+    if (prev && prev !== nextUrl) this._revokeThumbUrl(prev);
+    this._persistedThumbUrls.set(k, nextUrl);
+  },
+
+  getSlotDisplayThumb(s, sl) {
+    if (!s || !sl) return { src: '', key: '', isPersisted: false };
+    const hasReal = this.hasSlotImg(sl, 'realImg');
+    const hasSample = this.hasSlotImg(sl, 'sampleImg');
+    if (!hasReal && !hasSample) return { src: '', key: '', isPersisted: false };
+    const pKey = this.slotThumbKey(s.id, sl.idx);
+    const persisted = this._persistedThumbUrls.get(pKey);
+    if (persisted) return { src: persisted, key: pKey, isPersisted: true };
+    const raw = sl.realImg || sl.sampleImg || '';
+    if (!raw) return { src: '', key: pKey, isPersisted: false };
+    const imgSide = hasReal ? 'real' : 'sample';
+    const thumbKey = this.makeSlotThumbKey(s.id, sl.idx, imgSide, raw);
+    return { src: this.getSlotThumbSrc(raw, thumbKey, s.id), key: thumbKey, isPersisted: false };
+  },
+
+  async makePersistedThumbRecord(seriesId, slotIdx, dataUrl) {
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return null;
+    const canCanvas = (
+      typeof Image !== 'undefined' &&
+      typeof document !== 'undefined' &&
+      typeof document.createElement === 'function'
+    );
+    if (!canCanvas) return null;
+    const im = await this.loadImgAsync(dataUrl);
+    if (!im) return null;
+    const nw = im.naturalWidth || im.width || 0;
+    const nh = im.naturalHeight || im.height || 0;
+    if (!nw || !nh) return null;
+    const targetW = Math.min(240, nw);
+    const targetH = Math.max(1, Math.round((nh * targetW) / nw));
+    const c = document.createElement('canvas');
+    c.width = targetW;
+    c.height = targetH;
+    const ctx = c.getContext?.('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#18181B';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(im, 0, 0, targetW, targetH);
+    const v = typeof c.toBlob === 'function'
+      ? await new Promise((res) => c.toBlob(b => res(b || null), 'image/jpeg', 0.80))
+      : null;
+    const finalVal = v || (typeof c.toDataURL === 'function' ? c.toDataURL('image/jpeg', 0.80) : null);
+    if (!finalVal) return null;
+    const sig = `${dataUrl.length}:${dataUrl.slice(0, 24)}:${dataUrl.slice(-16)}`;
+    return { k: this.slotThumbKey(seriesId, slotIdx), v: finalVal, sig };
+  },
+
+  touchSlotLru(seriesId, slotIdx) {
+    const key = this.slotThumbKey(seriesId, slotIdx);
+    this._hydratedSlotKeys = this._hydratedSlotKeys.filter(x => x !== key);
+    this._hydratedSlotKeys.push(key);
+    this.evictOldHydratedSlots();
+  },
+
+  evictOldHydratedSlots() {
+    const keepKey = this.state.openSlotIdx > 0 && this.state.activeSeriesId
+      ? this.slotThumbKey(this.state.activeSeriesId, this.state.openSlotIdx)
+      : '';
+    let guard = 0;
+    while (this._hydratedSlotKeys.length > this.MAX_HYDRATED_SLOTS && guard < 120) {
+      guard++;
+      const idx = this._hydratedSlotKeys.findIndex(k => k !== keepKey);
+      if (idx === -1) break;
+      const [evictKey] = this._hydratedSlotKeys.splice(idx, 1);
+      const sep = evictKey.lastIndexOf('|');
+      if (sep <= 0) continue;
+      const sId = evictKey.slice(0, sep);
+      const slIdx = Number(evictKey.slice(sep + 1));
+      const ser = this.state.seriesList.find(x => String(x.id) === sId);
+      if (!ser || !ser._v2Split) continue;
+      const sl = Array.isArray(ser.slots) ? ser.slots.find(x => Number(x.idx) === slIdx) : null;
+      if (!sl) continue;
+      if (!sl._imgFlags || typeof sl._imgFlags !== 'object') sl._imgFlags = {};
+      for (const f of this.SLOT_IMG_FIELDS) {
+        if (sl[f]) {
+          sl._imgFlags[f] = true;
+          if (f === 'realImg' || f === 'realBackImg' || f === 'sampleImg') sl[f] = '';
+          else delete sl[f];
+        }
+      }
+    }
+  },
+
+  _buildStrippedSeriesForV2(seriesObj, opts = {}) {
+    const sid = String(seriesObj.id);
+    const metaOnly = Boolean(opts.metaOnly);
+    const dirtySlotIdx = opts.dirtySlotIdx !== undefined ? Number(opts.dirtySlotIdx) : null;
+    const dirtySeriesBack = Boolean(opts.dirtySeriesBack);
+    const removedSlotIdxs = Array.isArray(opts.removedSlotIdxs) ? opts.removedSlotIdxs.map(Number) : [];
+
+    const blobPuts = [];
+    const blobDeletes = [];
+    const thumbTargets = [];
+    const thumbDeletes = [];
+
+    const metaSeries = {};
+    for (const [k, v] of Object.entries(seriesObj)) {
+      if (k === 'slots' || k === '_clearedFields' || k === '_imgFlags') continue;
+      if (this.SERIES_IMG_FIELDS.includes(k)) continue;
+      metaSeries[k] = v;
+    }
+    metaSeries._v2Split = true;
+    metaSeries._metaUpdatedAt = Date.now();
+    metaSeries._imgFlags = { ...(seriesObj._imgFlags || {}) };
+
+    for (const f of this.SERIES_IMG_FIELDS) {
+      const val = seriesObj[f];
+      const cleared = Boolean(seriesObj._clearedFields?.[f]);
+      if (typeof val === 'string' && val.length > 0) {
+        metaSeries._imgFlags[f] = true;
+        if (!metaOnly && (dirtySeriesBack || (dirtySlotIdx === null && !seriesObj._v2Split) || (dirtySlotIdx === null && !dirtySeriesBack))) {
+          blobPuts.push({ k: this.seriesBlobKey(sid, f), v: val });
+        }
+      } else if (!metaOnly && cleared) {
+        metaSeries._imgFlags[f] = false;
+        blobDeletes.push(this.seriesBlobKey(sid, f));
+      } else if (seriesObj._imgFlags?.[f] && !cleared) {
+        metaSeries._imgFlags[f] = true;
+      } else {
+        metaSeries._imgFlags[f] = false;
+      }
+      if (f === 'backImage') metaSeries.backImage = '';
+    }
+
+    const srcSlots = Array.isArray(seriesObj.slots) ? seriesObj.slots : [];
+    metaSeries.slots = srcSlots.map(sl => {
+      const ms = {};
+      for (const [k, v] of Object.entries(sl)) {
+        if (k === '_clearedFields' || k === '_imgFlags') continue;
+        if (this.SLOT_IMG_FIELDS.includes(k)) continue;
+        ms[k] = v;
+      }
+      ms._imgFlags = { ...(sl._imgFlags || {}) };
+      const isTargeted = dirtySlotIdx === null ? true : Number(sl.idx) === dirtySlotIdx;
+      const hasCleared = Boolean(sl._clearedFields && Object.keys(sl._clearedFields).length > 0);
+      let primaryChanged = false;
+
+      for (const f of this.SLOT_IMG_FIELDS) {
+        const val = sl[f];
+        const cleared = Boolean(sl._clearedFields?.[f]);
+        if (typeof val === 'string' && val.length > 0) {
+          ms._imgFlags[f] = true;
+          if (!metaOnly && isTargeted && !dirtySeriesBack) {
+            blobPuts.push({ k: this.slotBlobKey(sid, sl.idx, f), v: val });
+            if (f === 'realImg' || f === 'sampleImg') primaryChanged = true;
+          }
+        } else if (!metaOnly && cleared) {
+          ms._imgFlags[f] = false;
+          blobDeletes.push(this.slotBlobKey(sid, sl.idx, f));
+          if (f === 'realImg' || f === 'sampleImg') primaryChanged = true;
+        } else if (sl._imgFlags?.[f] && !cleared) {
+          ms._imgFlags[f] = true;
+        } else {
+          ms._imgFlags[f] = false;
+        }
+        if (f === 'realImg' || f === 'realBackImg' || f === 'sampleImg') ms[f] = '';
+      }
+
+      if (!metaOnly && !dirtySeriesBack && (isTargeted || hasCleared || !seriesObj._v2Split)) {
+        const hasRealFlag = Boolean(ms._imgFlags.realImg);
+        const hasSampleFlag = Boolean(ms._imgFlags.sampleImg);
+        const primaryUrl = hasRealFlag ? (sl.realImg || '') : (sl.sampleImg || '');
+        if (primaryUrl && (primaryChanged || !seriesObj._v2Split || !this._persistedThumbUrls.has(this.slotThumbKey(sid, sl.idx)))) {
+          thumbTargets.push({ slotIdx: sl.idx, dataUrl: primaryUrl });
+        } else if (!hasRealFlag && !hasSampleFlag && (primaryChanged || hasCleared)) {
+          thumbDeletes.push(this.slotThumbKey(sid, sl.idx));
+        }
+      }
+      return ms;
+    });
+
+    if (!metaOnly && removedSlotIdxs.length > 0) {
+      for (const rIdx of removedSlotIdxs) {
+        for (const f of this.SLOT_IMG_FIELDS) {
+          blobDeletes.push(this.slotBlobKey(sid, rIdx, f));
+        }
+        thumbDeletes.push(this.slotThumbKey(sid, rIdx));
+      }
+    }
+
+    return { metaSeries, blobPuts, blobDeletes, thumbTargets, thumbDeletes };
+  },
+
+  _readBlobKeys(keys) {
+    if (!this.db || !keys.length || !this.db.objectStoreNames?.contains('slotBlobs')) {
+      return Promise.resolve(new Map());
+    }
+    const uniqueKeys = [...new Set(keys)];
+    return new Promise((resolve) => {
+      const out = new Map();
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolve(out); } };
+      try {
+        const tx = this.db.transaction('slotBlobs', 'readonly');
+        const store = tx.objectStore('slotBlobs');
+        for (const k of uniqueKeys) {
+          const req = store.get(k);
+          req.onsuccess = () => {
+            if (req.result && req.result.v !== undefined) out.set(k, req.result.v);
+          };
+        }
+        tx.oncomplete = finish;
+        tx.onerror = finish;
+        tx.onabort = finish;
+      } catch (_) {
+        finish();
+      }
+    });
+  },
+
+  async hydrateSeriesBack(s) {
+    if (!this.db || !s || !s._v2Split || !this.db.objectStoreNames?.contains('slotBlobs')) return false;
+    const keys = [];
+    for (const f of this.SERIES_IMG_FIELDS) {
+      if (this.hasSeriesImg(s, f) && !s[f]) keys.push(this.seriesBlobKey(s.id, f));
+    }
+    if (!keys.length) return false;
+    const found = await this._readBlobKeys(keys);
+    let changed = false;
+    for (const f of this.SERIES_IMG_FIELDS) {
+      const val = found.get(this.seriesBlobKey(s.id, f));
+      if (val && !s[f]) {
+        s[f] = val;
+        changed = true;
+      }
+    }
+    return changed;
+  },
+
+  async hydrateSlotImages(s, slotIdx) {
+    if (!this.db || !s || !s._v2Split || !this.db.objectStoreNames?.contains('slotBlobs')) return false;
+    const slot = Array.isArray(s.slots) ? s.slots.find(x => Number(x.idx) === Number(slotIdx)) : null;
+    if (!slot) return false;
+    const keys = [];
+    for (const f of this.SERIES_IMG_FIELDS) {
+      if (f === 'backImage' && this.hasSeriesImg(s, f) && !s[f]) keys.push(this.seriesBlobKey(s.id, f));
+    }
+    for (const f of this.SLOT_IMG_FIELDS) {
+      if (this.hasSlotImg(slot, f) && !slot[f]) keys.push(this.slotBlobKey(s.id, slot.idx, f));
+    }
+    if (!keys.length) {
+      this.touchSlotLru(s.id, slot.idx);
+      return false;
+    }
+    const found = await this._readBlobKeys(keys);
+    let changed = false;
+    const bVal = found.get(this.seriesBlobKey(s.id, 'backImage'));
+    if (bVal && !s.backImage) { s.backImage = bVal; changed = true; }
+    for (const f of this.SLOT_IMG_FIELDS) {
+      const val = found.get(this.slotBlobKey(s.id, slot.idx, f));
+      if (val && !slot[f]) {
+        slot[f] = val;
+        changed = true;
+      }
+    }
+    this.touchSlotLru(s.id, slot.idx);
+    return changed;
+  },
+
+  async loadSlotImageFromDbOrMem(s, sl, field) {
+    if (!s || !field) return '';
+    if (!sl) {
+      if (s[field]) return s[field];
+      if (!this.hasSeriesImg(s, field) || !this.db?.objectStoreNames?.contains('slotBlobs')) return '';
+      const found = await this._readBlobKeys([this.seriesBlobKey(s.id, field)]);
+      return found.get(this.seriesBlobKey(s.id, field)) || '';
+    }
+    if (sl[field]) return sl[field];
+    if (!this.hasSlotImg(sl, field) || !this.db?.objectStoreNames?.contains('slotBlobs')) return '';
+    const found = await this._readBlobKeys([this.slotBlobKey(s.id, sl.idx, field)]);
+    return found.get(this.slotBlobKey(s.id, sl.idx, field)) || '';
+  },
+
+  async buildFullSeriesForExport(s) {
+    if (!s) return null;
+    const keysToFetch = [];
+    if (s._v2Split && this.db?.objectStoreNames?.contains('slotBlobs')) {
+      for (const f of this.SERIES_IMG_FIELDS) {
+        if (this.hasSeriesImg(s, f) && !s[f]) keysToFetch.push(this.seriesBlobKey(s.id, f));
+      }
+      for (const sl of (s.slots || [])) {
+        for (const f of this.SLOT_IMG_FIELDS) {
+          if (this.hasSlotImg(sl, f) && !sl[f]) keysToFetch.push(this.slotBlobKey(s.id, sl.idx, f));
+        }
+      }
+    }
+    const blobMap = keysToFetch.length ? await this._readBlobKeys(keysToFetch) : new Map();
+    const out = {};
+    for (const [k, v] of Object.entries(s)) {
+      if (k === 'slots' || k === '_v2Split' || k === '_imgFlags' || k === '_clearedFields' || k === '_metaUpdatedAt') continue;
+      out[k] = v;
+    }
+    for (const f of this.SERIES_IMG_FIELDS) {
+      const val = s[f] || blobMap.get(this.seriesBlobKey(s.id, f)) || '';
+      if (val) out[f] = val;
+      else if (f === 'backImage') out.backImage = '';
+    }
+    out.slots = (s.slots || []).map(sl => {
+      const ms = {};
+      for (const [k, v] of Object.entries(sl)) {
+        if (k === '_imgFlags' || k === '_clearedFields') continue;
+        ms[k] = v;
+      }
+      for (const f of this.SLOT_IMG_FIELDS) {
+        const val = sl[f] || blobMap.get(this.slotBlobKey(s.id, sl.idx, f)) || '';
+        if (val) ms[f] = val;
+        else if (f === 'realImg' || f === 'realBackImg' || f === 'sampleImg') ms[f] = '';
+        else delete ms[f];
+      }
+      return ms;
+    });
+    return out;
+  },
+
+  async migratePhotocardV1ToV2() {
+    if (this._v2MigrationRunning || !this.db || !this.db.objectStoreNames?.contains('slotBlobs')) return;
+    const targets = (this.state.seriesList || []).filter(s => s && !s._v2Split && this._seriesHasInlineImages(s));
+    if (!targets.length) return;
+    this._v2MigrationRunning = true;
+    try {
+      for (const s of targets) {
+        await this.saveSeries(s);
+        // 遷移完成後清空過多高清字串，只保留 _imgFlags 與持久縮圖
+        if (s._v2Split) {
+          for (const sl of (s.slots || [])) {
+            if (this.state.openSlotIdx === sl.idx && this.state.activeSeriesId === s.id) continue;
+            for (const f of this.SLOT_IMG_FIELDS) {
+              if (sl[f]) {
+                sl._imgFlags = sl._imgFlags || {};
+                sl._imgFlags[f] = true;
+                if (f === 'realImg' || f === 'realBackImg' || f === 'sampleImg') sl[f] = '';
+                else delete sl[f];
+              }
+            }
+          }
+        }
+      }
+      if (this.state.mode === 'pc' && document.getElementById('pcDexRoot')) {
+        this.renderDex();
+      }
+    } catch (err) {
+      console.warn('[ChekiPocket PhotocardDB v2] background migration warning:', err);
+    } finally {
+      this._v2MigrationRunning = false;
+    }
+  },
 
   reportDbError(err, actionLabel = '小卡資料庫操作') {
     this._lastDbError = err;
@@ -264,10 +724,12 @@ window.PCApp = {
         return resolve(null);
       }
       try {
-        const req = indexedDB.open('ChekiPocket_PhotocardDB', 1);
+        const req = indexedDB.open('ChekiPocket_PhotocardDB', this.PC_DB_VERSION);
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
           if (!db.objectStoreNames.contains('series')) db.createObjectStore('series', { keyPath: 'id' });
+          if (!db.objectStoreNames.contains('slotBlobs')) db.createObjectStore('slotBlobs', { keyPath: 'k' });
+          if (!db.objectStoreNames.contains('slotThumbs')) db.createObjectStore('slotThumbs', { keyPath: 'k' });
         };
         req.onblocked = () => {
           this.reportDbError(
@@ -302,8 +764,12 @@ window.PCApp = {
   async loadSeriesList(_retried = false) {
     if (!this.db) await this.initDB();
     if (!this.db) return false;
+    const hasThumbs = Boolean(this.db.objectStoreNames?.contains('slotThumbs'));
+    const storeNames = hasThumbs ? ['series', 'slotThumbs'] : ['series'];
     const res = await new Promise((resolve) => {
       let settled = false;
+      let loadedSeries = null;
+      let loadedThumbs = null;
       const fail = (err, canRetry = false) => {
         if (settled) return;
         settled = true;
@@ -312,18 +778,36 @@ window.PCApp = {
         resolve(false);
       };
       try {
-        const tx = this.db.transaction('series', 'readonly');
-        const req = tx.objectStore('series').getAll();
-        req.onsuccess = () => {
+        const tx = this.db.transaction(storeNames, 'readonly');
+        const reqS = tx.objectStore('series').getAll();
+        reqS.onsuccess = (e) => { loadedSeries = e?.target?.result ?? reqS.result ?? []; };
+        reqS.onerror = () => fail(reqS.error);
+        if (hasThumbs) {
+          const reqT = tx.objectStore('slotThumbs').getAll();
+          reqT.onsuccess = (e) => { loadedThumbs = e?.target?.result ?? reqT.result ?? []; };
+          reqT.onerror = () => fail(reqT.error);
+        }
+        tx.oncomplete = () => {
           if (settled) return;
           settled = true;
-          this.state.seriesList = (req.result || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          this.state.seriesList = (loadedSeries || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
           if (!this.state.seriesList.some(s => s.id === this.state.activeSeriesId)) {
             this.state.activeSeriesId = this.state.seriesList[0]?.id || '';
           }
+          if (hasThumbs && Array.isArray(loadedThumbs)) {
+            for (const oldUrl of this._persistedThumbUrls.values()) this._revokeThumbUrl(oldUrl);
+            this._persistedThumbUrls.clear();
+            for (const rec of loadedThumbs) {
+              if (rec?.k && rec?.v) this.setPersistedThumbEntry(rec.k, rec.v);
+            }
+          }
+          this._hydratedSlotKeys = [];
+          const needMigrate = this.state.seriesList.some(s => s && !s._v2Split && this._seriesHasInlineImages(s));
+          if (needMigrate && typeof setTimeout === 'function' && this.db?.objectStoreNames?.contains('slotBlobs')) {
+            setTimeout(() => this.migratePhotocardV1ToV2(), 350);
+          }
           resolve(true);
         };
-        req.onerror = () => fail(req.error);
         tx.onerror = () => fail(tx.error);
         tx.onabort = () => fail(tx.error || new Error('讀取小卡圖鑑已中止'));
       } catch (err) {
@@ -346,6 +830,60 @@ window.PCApp = {
       if (opts && opts.strict) throw err;
       return false;
     }
+
+    const supportsV2 = Boolean(this.db.objectStoreNames?.contains('slotBlobs') && this.db.objectStoreNames?.contains('slotThumbs'));
+    if (!supportsV2) {
+      const resLegacy = await new Promise((resolve, reject) => {
+        let settled = false;
+        const fail = (err, canRetry = false) => {
+          if (settled) return;
+          settled = true;
+          if (canRetry) return resolve('RETRY');
+          const finalErr = err || new Error('儲存小卡圖鑑失敗');
+          this.reportDbError(finalErr, '儲存小卡圖鑑');
+          if (opts && opts.strict) reject(finalErr);
+          else resolve(false);
+        };
+        try {
+          const tx = this.db.transaction('series', 'readwrite');
+          const req = tx.objectStore('series').put(seriesObj);
+          tx.oncomplete = () => {
+            if (settled) return;
+            settled = true;
+            const idx = this.state.seriesList.findIndex(s => s.id === seriesObj.id);
+            if (idx >= 0) this.state.seriesList[idx] = seriesObj;
+            else this.state.seriesList.unshift(seriesObj);
+            this._lastDbError = null;
+            resolve(true);
+          };
+          req.onerror = () => fail(req.error);
+          tx.onerror = () => fail(tx.error);
+          tx.onabort = () => fail(tx.error || new Error('小卡資料庫交易已中止（可能儲存空間不足）'));
+        } catch (err) {
+          if (err?.name === 'InvalidStateError' && !_retried) {
+            this.db = null;
+            return fail(err, true);
+          }
+          fail(err);
+        }
+      });
+      if (resLegacy === 'RETRY') return this.saveSeries(seriesObj, opts, true);
+      return resLegacy;
+    }
+
+    const metaOnly = Boolean(opts?.metaOnly);
+    const { metaSeries, blobPuts, blobDeletes, thumbTargets, thumbDeletes } = this._buildStrippedSeriesForV2(seriesObj, opts);
+
+    // 必須在開啟 IndexedDB transaction 之前完成所有非同步縮圖產生
+    const thumbPuts = [];
+    if (!metaOnly && thumbTargets.length > 0) {
+      for (const t of thumbTargets) {
+        const rec = await this.makePersistedThumbRecord(seriesObj.id, t.slotIdx, t.dataUrl);
+        if (rec) thumbPuts.push(rec);
+      }
+    }
+
+    const storeNames = metaOnly ? ['series'] : ['series', 'slotBlobs', 'slotThumbs'];
     const res = await new Promise((resolve, reject) => {
       let settled = false;
       const fail = (err, canRetry = false) => {
@@ -358,18 +896,46 @@ window.PCApp = {
         else resolve(false);
       };
       try {
-        const tx = this.db.transaction('series', 'readwrite');
-        const req = tx.objectStore('series').put(seriesObj);
+        const tx = this.db.transaction(storeNames, 'readwrite');
+        const req = tx.objectStore('series').put(metaSeries);
+        req.onerror = () => fail(req.error);
+        if (!metaOnly) {
+          const blobStore = tx.objectStore('slotBlobs');
+          for (const bp of blobPuts) blobStore.put(bp);
+          for (const bd of blobDeletes) blobStore.delete(bd);
+          const thumbStore = tx.objectStore('slotThumbs');
+          for (const tp of thumbPuts) thumbStore.put(tp);
+          for (const td of thumbDeletes) thumbStore.delete(td);
+        }
         tx.oncomplete = () => {
           if (settled) return;
           settled = true;
+          seriesObj._v2Split = true;
+          seriesObj._imgFlags = { ...(metaSeries._imgFlags || {}) };
+          if (!metaOnly) delete seriesObj._clearedFields;
+          (seriesObj.slots || []).forEach((sl, i) => {
+            if (metaSeries.slots[i]) {
+              sl._imgFlags = { ...(metaSeries.slots[i]._imgFlags || {}) };
+            }
+            if (!metaOnly) delete sl._clearedFields;
+          });
+          if (!metaOnly) {
+            for (const tp of thumbPuts) this.setPersistedThumbEntry(tp.k, tp.v);
+            for (const td of thumbDeletes) this.setPersistedThumbEntry(td, null);
+          }
+          if (Array.isArray(opts?.removedSlotIdxs)) {
+            const sid = String(seriesObj.id);
+            for (const rIdx of opts.removedSlotIdxs) {
+              const rk = this.slotThumbKey(sid, rIdx);
+              this._hydratedSlotKeys = this._hydratedSlotKeys.filter(x => x !== rk);
+            }
+          }
           const idx = this.state.seriesList.findIndex(s => s.id === seriesObj.id);
           if (idx >= 0) this.state.seriesList[idx] = seriesObj;
           else this.state.seriesList.unshift(seriesObj);
           this._lastDbError = null;
           resolve(true);
         };
-        req.onerror = () => fail(req.error);
         tx.onerror = () => fail(tx.error);
         tx.onabort = () => fail(tx.error || new Error('小卡資料庫交易已中止（可能儲存空間不足）'));
       } catch (err) {
@@ -392,6 +958,9 @@ window.PCApp = {
       if (opts && opts.strict) throw err;
       return false;
     }
+    const supportsV2 = Boolean(this.db.objectStoreNames?.contains('slotBlobs') && this.db.objectStoreNames?.contains('slotThumbs'));
+    const storeNames = supportsV2 ? ['series', 'slotBlobs', 'slotThumbs'] : ['series'];
+    const targetId = String(seriesId);
     const res = await new Promise((resolve, reject) => {
       let settled = false;
       const fail = (err, canRetry = false) => {
@@ -404,13 +973,19 @@ window.PCApp = {
         else resolve(false);
       };
       try {
-        const tx = this.db.transaction('series', 'readwrite');
+        const tx = this.db.transaction(storeNames, 'readwrite');
         const req = tx.objectStore('series').delete(seriesId);
+        req.onerror = () => fail(req.error);
+        if (supportsV2 && typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function') {
+          const range = IDBKeyRange.bound(`${targetId}|`, `${targetId}|\uffff`);
+          tx.objectStore('slotBlobs').delete(range);
+          tx.objectStore('slotThumbs').delete(range);
+        }
         tx.oncomplete = () => {
           if (settled) return;
           settled = true;
-          const targetId = String(seriesId);
           this.evictSeriesThumbCache(targetId);
+          this.revokeSeriesPersistedThumbs(targetId);
           this.state.seriesList = this.state.seriesList.filter(x => String(x.id) !== targetId);
           if (!this.state.seriesList.some(x => x.id === this.state.activeSeriesId)) {
             this.state.activeSeriesId = this.state.seriesList[0]?.id || '';
@@ -418,7 +993,6 @@ window.PCApp = {
           }
           resolve(true);
         };
-        req.onerror = () => fail(req.error);
         tx.onerror = () => fail(tx.error);
         tx.onabort = () => fail(tx.error || new Error('刪除小卡系列交易已中止'));
       } catch (err) {
@@ -858,54 +1432,54 @@ window.PCApp = {
       }
 
       /* 其餘全部小卡圖鑑視窗統一深色模式（Slate 配色對齊 #pcSlotModalBody / #pcAiRemasterModal） */
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) > div {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) > div {
         background-color: #1E293B !important;
         border-color: #475569 !important;
         color: #F8FAFC !important;
         box-shadow: 3px 3px 0px #020617 !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .border-cheki-dark {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .border-cheki-dark {
         border-color: #475569 !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.border-zinc-100, .border-zinc-200, .border-zinc-300, .border-sky-200) {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.border-zinc-100, .border-zinc-200, .border-zinc-300, .border-sky-200) {
         border-color: #334155 !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(div.bg-white, div.bg-sky-50, div[class*="bg-sky-50/"], div[class*="bg-amber-50/"], details.pc-ai-collapse, #pcSliceAdvancedDetails, #pcScanModeDetails, #pcScanAdvancedSliders, #pcBackupAdvancedDetails) {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(div.bg-white, div.bg-sky-50, div[class*="bg-sky-50/"], div[class*="bg-amber-50/"], details.pc-ai-collapse, #pcSliceAdvancedDetails, #pcScanModeDetails, #pcScanAdvancedSliders, #pcBackupAdvancedDetails) {
         background-color: #0F172A !important;
         border-color: #475569 !important;
         color: #F8FAFC !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) details.pc-ai-collapse div.bg-white {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) details.pc-ai-collapse div.bg-white {
         background-color: #1E293B !important;
         border-color: #475569 !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(input[type="text"], input[type="number"], textarea, select) {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(input[type="text"], input[type="number"], textarea, select) {
         background-color: #0F172A !important;
         border-color: #475569 !important;
         color: #F8FAFC !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(input[type="text"], input[type="number"], textarea)::placeholder {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(input[type="text"], input[type="number"], textarea)::placeholder {
         color: #64748B !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-zinc-900, .text-zinc-800, .text-zinc-700, details.pc-ai-collapse > summary) {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-zinc-900, .text-zinc-800, .text-zinc-700, details.pc-ai-collapse > summary) {
         color: #E2E8F0 !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-zinc-600, .text-zinc-500, .text-zinc-400) {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-zinc-600, .text-zinc-500, .text-zinc-400) {
         color: #94A3B8 !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-indigo-700, .text-indigo-600) { color: #A5B4FC !important; }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-blue-700 { color: #93C5FD !important; }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-amber-700, .text-amber-600) { color: #FCD34D !important; }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-teal-600 { color: #5EEAD4 !important; }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-sky-600 { color: #7DD3FC !important; }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-pink-600 { color: #F9A8D4 !important; }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-emerald-600 { color: #6EE7B7 !important; }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(button.bg-zinc-50, button.bg-zinc-100, button.bg-white) {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-indigo-700, .text-indigo-600) { color: #A5B4FC !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-blue-700 { color: #93C5FD !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-amber-700, .text-amber-600) { color: #FCD34D !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-teal-600 { color: #5EEAD4 !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-sky-600 { color: #7DD3FC !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-pink-600 { color: #F9A8D4 !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-emerald-600 { color: #6EE7B7 !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(button.bg-zinc-50, button.bg-zinc-100, button.bg-white) {
         background-color: #0F172A !important;
         border-color: #475569 !important;
         color: #E2E8F0 !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(button.bg-zinc-50, button.bg-zinc-100, button.bg-white):hover {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(button.bg-zinc-50, button.bg-zinc-100, button.bg-white):hover {
         background-color: #334155 !important;
       }
       body[data-dark="true"] #pcBackupModal button.bg-sky-50 {
@@ -918,16 +1492,16 @@ window.PCApp = {
         border-color: #34D399 !important;
         color: #A7F3D0 !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(button.bg-sky-100, button.bg-sky-200, button.bg-sky-300, button.bg-sky-400, button.bg-amber-100, button.bg-amber-200, button.bg-amber-300, button.bg-emerald-100, button.bg-emerald-200, button.bg-emerald-300, button.bg-emerald-400, button.bg-pink-100, button.bg-pink-200, button.bg-rose-100) {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(button.bg-sky-100, button.bg-sky-200, button.bg-sky-300, button.bg-sky-400, button.bg-amber-100, button.bg-amber-200, button.bg-amber-300, button.bg-emerald-100, button.bg-emerald-200, button.bg-emerald-300, button.bg-emerald-400, button.bg-pink-100, button.bg-pink-200, button.bg-rose-100) {
         color: #18181B !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) button.bg-rose-100.text-rose-800 {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) button.bg-rose-100.text-rose-800 {
         color: #881337 !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) button.bg-emerald-100.text-emerald-950 {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) button.bg-emerald-100.text-emerald-950 {
         color: #064E3B !important;
       }
-      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) button.bg-indigo-600 {
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcRenameGroupModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) button.bg-indigo-600 {
         color: #FFFFFF !important;
       }
 
@@ -989,7 +1563,7 @@ window.PCApp = {
       </div>
 
       <!-- 編輯系列設定視窗 -->
-      <div id="pcEditSeriesModal" class="hidden fixed inset-0 z-[139] bg-black/82 flex items-center justify-center p-3 overflow-y-auto">
+      <div id="pcEditSeriesModal" class="hidden fixed inset-0 z-[139] bg-black/85 flex items-center justify-center p-3 overflow-y-auto">
         <div class="bg-[#FFF9FB] w-full max-w-md rounded-3xl neo-box p-4 space-y-3 text-zinc-900 max-h-[92vh] overflow-y-auto">
           <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
             <div>
@@ -1032,6 +1606,26 @@ window.PCApp = {
             </div>
           </div>
           <button type="button" onclick="PCApp.saveEditSeriesModal()" class="w-full py-3 rounded-2xl bg-cheki-accent text-white neo-btn font-black text-xs active:scale-95">💾 儲存系列變更</button>
+        </div>
+      </div>
+
+      <!-- 修改橫排成員名稱視窗 -->
+      <div id="pcRenameGroupModal" class="hidden fixed inset-0 z-[139] bg-black/85 flex items-center justify-center p-3">
+        <div class="bg-[#FFF9FB] w-full max-w-sm rounded-3xl neo-box p-4 space-y-3 text-zinc-900">
+          <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
+            <div class="min-w-0 pr-2">
+              <h3 id="pcRenameGroupTitle" class="font-black text-base leading-tight">${this.esc(this.tr('pc.renameGroupTitle', '✏️ 修改橫排成員名稱'))}</h3>
+              <p id="pcRenameGroupSubTitle" class="text-[10px] font-bold text-zinc-500">套用至同排所有款式</p>
+            </div>
+            <button type="button" onclick="PCApp.closeRenameGroupModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm shrink-0">✕</button>
+          </div>
+          <div class="text-xs">
+            <input id="pcRenameGroupInput" type="text" onkeydown="if(event.key==='Enter'){event.preventDefault();PCApp.confirmRenameGroupMember();}" placeholder="輸入成員名稱..." class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark font-bold bg-white">
+          </div>
+          <div class="grid grid-cols-2 gap-1.5">
+            <button type="button" onclick="PCApp.closeRenameGroupModal()" class="py-2.5 rounded-2xl bg-zinc-100 neo-btn font-black text-xs text-zinc-900 active:scale-95">取消</button>
+            <button type="button" onclick="PCApp.confirmRenameGroupMember()" class="py-2.5 rounded-2xl bg-cheki-accent text-white neo-btn font-black text-xs active:scale-95">💾 儲存名稱</button>
+          </div>
         </div>
       </div>
 
@@ -1126,7 +1720,7 @@ window.PCApp = {
     } else {
       if (typeof this.closeCardScanner === 'function') this.closeCardScanner();
       if (typeof this.closeSlotModal === 'function') this.closeSlotModal();
-      ['pcCreateModal', 'pcEditSeriesModal', 'pcSlotModal', 'pcSlicerModal', 'pcScanModal', 'pcAiRemasterModal', 'pcDownloadCenterModal', 'pcTradeModal', 'pcBackupModal'].forEach(id => {
+      ['pcCreateModal', 'pcEditSeriesModal', 'pcRenameGroupModal', 'pcSlotModal', 'pcSlicerModal', 'pcScanModal', 'pcAiRemasterModal', 'pcDownloadCenterModal', 'pcTradeModal', 'pcBackupModal'].forEach(id => {
         document.getElementById(id)?.classList.add('hidden');
       });
       if (pcRoot) pcRoot.classList.add('hidden');
@@ -1241,6 +1835,7 @@ window.PCApp = {
     const rawMembersText = membersEl ? membersEl.value : '';
     let draftMemberLines = rawMembersText === '' ? [] : rawMembersText.split(/\r?\n/);
     const variants = ['A', 'B', 'C', 'D', 'E', 'F'];
+    let saveOpts = { metaOnly: true };
 
     if (action === 'addRow' || action === 'addOne') {
       const addCount = action === 'addRow' ? cols : 1;
@@ -1260,11 +1855,12 @@ window.PCApp = {
       const remCount = action === 'remRow' ? Math.min(cols, Math.max(0, s.slots.length - 1)) : (s.slots.length > 1 ? 1 : 0);
       if (remCount === 0) return alert('系列至少需保留 1 個卡格！');
       const tail = s.slots.slice(-remCount);
-      if (tail.some(x => x.realImg || x.qty > 0) && !confirm(`最後 ${remCount} 格包含已掃描或點亮的真卡，確定刪除嗎？`)) return;
+      if (tail.some(x => this.hasSlotImg(x, 'realImg') || x.qty > 0) && !confirm(`最後 ${remCount} 格包含已掃描或點亮的真卡，確定刪除嗎？`)) return;
+      saveOpts = { dirtySlotIdx: -1, removedSlotIdxs: tail.map(x => x.idx) };
       s.slots.splice(s.slots.length - remCount, remCount);
     }
 
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, saveOpts);
     if (!ok) {
       await this.loadSeriesList();
       this.renderDex();
@@ -1306,7 +1902,7 @@ window.PCApp = {
       if (memberLines[sl.groupIdx]) sl.member = memberLines[sl.groupIdx];
     });
 
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { metaOnly: true });
     if (!ok) {
       await this.loadSeriesList();
       this.renderDex();
@@ -1333,6 +1929,21 @@ window.PCApp = {
     const targetG = Number(groupIdx);
     const getGroup = (sl) => (typeof sl.groupIdx === 'number' ? sl.groupIdx : Math.floor(((sl.idx || 1) - 1) / cols));
     const sampleSlot = s.slots.find(x => getGroup(x) === targetG);
+
+    const modal = document.getElementById('pcRenameGroupModal');
+    const inp = document.getElementById('pcRenameGroupInput');
+    if (modal && inp) {
+      this._renameGroupTarget = targetG;
+      const subEl = document.getElementById('pcRenameGroupSubTitle');
+      if (subEl) subEl.textContent = `第 ${targetG + 1} 排（套用至同排所有款式）`;
+      const titleEl = document.getElementById('pcRenameGroupTitle');
+      if (titleEl) titleEl.textContent = this.tr('pc.renameGroupTitle', '✏️ 修改橫排成員名稱');
+      inp.value = sampleSlot?.member || '';
+      modal.classList.remove('hidden');
+      setTimeout(() => { inp.focus?.(); inp.select?.(); }, 30);
+      return;
+    }
+
     const nextName = prompt('輸入此橫排成員名稱：', sampleSlot?.member || '');
     if (nextName === null) return;
     const finalName = nextName.trim() || `成員 ${targetG + 1}`;
@@ -1342,20 +1953,46 @@ window.PCApp = {
         x.member = finalName;
       }
     });
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { metaOnly: true });
     if (!ok) await this.loadSeriesList();
     this.renderDex();
   },
 
+  closeRenameGroupModal() {
+    document.getElementById('pcRenameGroupModal')?.classList.add('hidden');
+    this._renameGroupTarget = null;
+  },
+
+  async confirmRenameGroupMember() {
+    const s = this.getActiveSeries();
+    const targetG = this._renameGroupTarget;
+    if (!s || targetG === null || targetG === undefined) return;
+    const cols = s.groupCols || 3;
+    const getGroup = (sl) => (typeof sl.groupIdx === 'number' ? sl.groupIdx : Math.floor(((sl.idx || 1) - 1) / cols));
+    const raw = document.getElementById('pcRenameGroupInput')?.value ?? '';
+    const finalName = raw.trim() || `成員 ${targetG + 1}`;
+    s.slots.forEach(x => {
+      if (getGroup(x) === targetG) {
+        x.groupIdx = targetG;
+        x.member = finalName;
+      }
+    });
+    const ok = await this.saveSeries(s, { metaOnly: true });
+    if (!ok) await this.loadSeriesList();
+    this.closeRenameGroupModal();
+    this.renderDex();
+    if (ok && typeof window.showChekiToast === 'function') window.showChekiToast(`✅ 已更新為「${finalName}」！`);
+  },
+
   async clearSeriesBackImage() {
     const s = this.getActiveSeries();
-    if (!s || !s.backImage || !confirm('確定移除此系列的共用卡背圖片嗎？')) return;
-    s.backImage = '';
-    delete s.backRawRectImg;
-    delete s.backScanSrcImg;
+    if (!s || !this.hasSeriesImg(s, 'backImage') || !confirm('確定移除此系列的共用卡背圖片嗎？')) return;
+    this.setSeriesImgField(s, 'backImage', '');
+    this.setSeriesImgField(s, 'backRawRectImg', '');
+    this.setSeriesImgField(s, 'backScanSrcImg', '');
     delete s.backScanParams;
     delete s.backRadiusPct;
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { dirtySeriesBack: true });
     if (!ok) {
       await this.loadSeriesList();
       this.renderDex();
@@ -1398,7 +2035,7 @@ window.PCApp = {
       if (typeof window.fireCheerConfetti === 'function') window.fireCheerConfetti();
     }
     if (typeof window.triggerHaptic === 'function') window.triggerHaptic(justUnlocked ? 18 : 8);
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { metaOnly: true });
     if (!ok) {
       this.state.justUnlockedIdx = -1;
       await this.loadSeriesList();
@@ -1474,10 +2111,10 @@ window.PCApp = {
     const maxShow = 30;
     const shown = matches.slice(0, maxShow);
     const rowsHtml = shown.map(({ ser, sl, numStr, qty }) => {
-      const imgSrc = sl.realImg || sl.sampleImg;
-      const imgSide = sl.realImg ? 'real' : 'sample';
-      const thumbKey = imgSrc ? this.makeSlotThumbKey(ser?.id, sl.idx, imgSide, imgSrc) : '';
-      const displaySrc = imgSrc ? this.getSlotThumbSrc(imgSrc, thumbKey, ser?.id) : '';
+      const hasImg = this.hasSlotImg(sl, 'realImg') || this.hasSlotImg(sl, 'sampleImg');
+      const thumb = hasImg ? this.getSlotDisplayThumb(ser, sl) : { src: '', key: '' };
+      const thumbKey = thumb.key;
+      const displaySrc = thumb.src;
       const badgeHtml = qty > 1
         ? `<span class="px-1.5 py-0.5 rounded-full bg-amber-300 border border-cheki-dark text-[9px] font-black text-zinc-950 shrink-0">×${qty}</span>`
         : qty === 1
@@ -1553,7 +2190,8 @@ window.PCApp = {
 
     const total = s.slots.length || 1;
     const owned = s.slots.filter(x => x.qty > 0).length;
-    const realScanned = s.slots.filter(x => Boolean(x.realImg)).length;
+    const realScanned = s.slots.filter(x => this.hasSlotImg(x, 'realImg')).length;
+    const hasSeriesBack = this.hasSeriesImg(s, 'backImage');
     const pct = Math.round((owned / total) * 100);
     const cols = s.groupCols || 3;
 
@@ -1606,8 +2244,8 @@ window.PCApp = {
             <div class="grid grid-cols-2 gap-1.5 w-full">
               <button type="button" onclick="PCApp.openSlicerModal()" class="py-1.5 px-2 rounded-xl bg-sky-200 hover:bg-sky-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(this.tr('pc.slicerBtn', '✂️ 預覽圖切格墊底'))}</button>
               <div class="flex items-center gap-1 min-w-0">
-                <button type="button" onclick="PCApp.triggerSeriesBackUpload()" class="flex-1 min-w-0 py-1.5 px-2 rounded-xl ${s.backImage ? 'bg-emerald-200' : 'bg-amber-200'} neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${s.backImage ? '✅ 更換共用卡背' : this.esc(this.tr('pc.sharedBackBtn', '🎴 設定／更換共用卡背'))}</button>
-                ${s.backImage ? `<button type="button" id="pcClearSeriesBackBtn" onclick="PCApp.clearSeriesBackImage()" class="py-1.5 px-2 rounded-xl bg-rose-100 hover:bg-rose-200 border-2 border-cheki-dark font-black text-[11px] text-rose-700 shrink-0 active:scale-95" title="移除系列共用卡背">🗑️</button>` : ''}
+                <button type="button" onclick="PCApp.triggerSeriesBackUpload()" class="flex-1 min-w-0 py-1.5 px-2 rounded-xl ${hasSeriesBack ? 'bg-emerald-200' : 'bg-amber-200'} neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${hasSeriesBack ? '✅ 更換共用卡背' : this.esc(this.tr('pc.sharedBackBtn', '🎴 設定／更換共用卡背'))}</button>
+                ${hasSeriesBack ? `<button type="button" id="pcClearSeriesBackBtn" onclick="PCApp.clearSeriesBackImage()" class="py-1.5 px-2 rounded-xl bg-rose-100 hover:bg-rose-200 border-2 border-cheki-dark font-black text-[11px] text-rose-700 shrink-0 active:scale-95" title="移除系列共用卡背">🗑️</button>` : ''}
               </div>
             </div>
             <div class="grid grid-cols-3 gap-1.5 w-full">
@@ -1679,10 +2317,12 @@ window.PCApp = {
     const spec = this.getSeriesRatioSpec(s);
     const cssRad = this.getSlotCssRadius(sl.radiusPct, s);
     const unlocked = sl.qty > 0;
-    const imgSrc = sl.realImg || sl.sampleImg;
-    const imgSide = sl.realImg ? 'real' : 'sample';
-    const thumbKey = imgSrc ? this.makeSlotThumbKey(s?.id, sl.idx, imgSide, imgSrc) : '';
-    const displaySrc = imgSrc ? this.getSlotThumbSrc(imgSrc, thumbKey, s?.id) : '';
+    const hasReal = this.hasSlotImg(sl, 'realImg');
+    const hasSample = this.hasSlotImg(sl, 'sampleImg');
+    const hasImg = hasReal || hasSample;
+    const thumb = hasImg ? this.getSlotDisplayThumb(s, sl) : { src: '', key: '' };
+    const thumbKey = thumb.key;
+    const displaySrc = thumb.src;
     const numStr = '#' + String(sl.idx).padStart(3, '0');
     const borderCls = unlocked
       ? (sl.rarity === 'SIGN' ? 'pc-sign-border' : sl.rarity === 'HOLO' ? 'pc-holo-border' : 'bg-zinc-900 p-[2px]')
@@ -1707,8 +2347,8 @@ window.PCApp = {
                  ${sl.qty > 0 ? `<span class="px-1.5 py-0.5 rounded-full bg-amber-300 border border-zinc-900 text-zinc-950 text-[9px] font-black leading-none">×${sl.qty}</span>` : ''}
                </div>`
             : `<span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-black leading-none">${numStr}</span>`}
-          ${(imgSrc && !unlocked) ? `<span class="absolute inset-0 flex items-center justify-center text-lg pointer-events-none drop-shadow">${sl.wish ? '💖' : '🔒'}</span>` : ''}
-          ${sl.realImg ? `<span class="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-emerald-400/95 text-zinc-950 text-[8px] font-black leading-none">真卡</span>` : ''}
+          ${(hasImg && !unlocked) ? `<span class="absolute inset-0 flex items-center justify-center text-lg pointer-events-none drop-shadow">${sl.wish ? '💖' : '🔒'}</span>` : ''}
+          ${hasReal ? `<span class="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-emerald-400/95 text-zinc-950 text-[8px] font-black leading-none">真卡</span>` : ''}
           ${qcOn
             ? `<button type="button" onclick="event.stopPropagation(); PCApp.onSlotClick(${sl.idx})" class="pc-qc-pill pc-qc-inspect-pill" title="查看詳情">🔍</button>
                ${sl.qty > 0 ? `<button type="button" onclick="event.stopPropagation(); PCApp.quickAdjustSlotQty(${sl.idx}, -1)" class="pc-qc-pill pc-qc-minus-pill" title="數量減 1">－</button>` : ''}`
@@ -1732,14 +2372,18 @@ window.PCApp = {
 
   buildSlotPrimaryActionsHtml(s, slot, activeSide, exportOpen) {
     const isBack = activeSide === 'back';
-    const imgSrc = slot.realImg || slot.sampleImg;
-    const backSrc = slot.realBackImg || s.backImage;
-    const activeHasImg = isBack ? Boolean(backSrc) : Boolean(imgSrc);
-    const hasAnyDownload = Boolean(imgSrc || backSrc);
+    const hasReal = this.hasSlotImg(slot, 'realImg');
+    const hasSample = this.hasSlotImg(slot, 'sampleImg');
+    const hasBack = this.hasSlotImg(slot, 'realBackImg');
+    const hasSeriesBack = this.hasSeriesImg(s, 'backImage');
+    const hasFront = hasReal || hasSample;
+    const hasAnyBack = hasBack || hasSeriesBack;
+    const activeHasImg = isBack ? hasAnyBack : hasFront;
+    const hasAnyDownload = hasFront || hasAnyBack;
 
     const scanBtn = isBack
-      ? `<button type="button" onclick="PCApp.openCardScanner(${slot.idx}, 'back')" class="py-2.5 px-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-200 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">✍️ ${slot.realBackImg ? '換獨立卡背' : '掃描獨立卡背'}</button>`
-      : `<button type="button" onclick="PCApp.openCardScanner(${slot.idx}, 'front')" class="py-2.5 px-2 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-400 to-sky-400 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">📸 ${slot.realImg ? '換正面真卡' : '掃描正面真卡'}</button>`;
+      ? `<button type="button" onclick="PCApp.openCardScanner(${slot.idx}, 'back')" class="py-2.5 px-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-200 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">✍️ ${hasBack ? '換獨立卡背' : '掃描獨立卡背'}</button>`
+      : `<button type="button" onclick="PCApp.openCardScanner(${slot.idx}, 'front')" class="py-2.5 px-2 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-400 to-sky-400 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">📸 ${hasReal ? '換正面真卡' : '掃描正面真卡'}</button>`;
 
     const editBtn = activeHasImg
       ? `<button type="button" onclick="PCApp.editSavedSlotImage(${slot.idx}, '${activeSide}')" class="py-2.5 px-2 rounded-xl bg-amber-200 hover:bg-amber-300 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap">🎨 ${isBack ? '編輯背面調光' : '編輯正面調光'}</button>`
@@ -1821,10 +2465,37 @@ window.PCApp = {
     };
   },
 
+  stepOpenSlot(delta) {
+    const s = this.getActiveSeries();
+    const slots = Array.isArray(s?.slots) ? s.slots : [];
+    if (!s || !slots.length) return;
+    const curPos = slots.findIndex(x => Number(x.idx) === Number(this.state.openSlotIdx));
+    if (curPos < 0) return;
+    const nextSlot = slots[curPos + Number(delta)];
+    if (!nextSlot) return;
+
+    const curSlot = slots[curPos];
+    const preserved = this.captureOpenSlotDraft(curSlot.idx);
+    const hasUnsavedDraft = Boolean(preserved && (
+      preserved.member !== (curSlot.member || '') ||
+      preserved.variant !== (curSlot.variant || '') ||
+      preserved.applyRow ||
+      preserved.acquiredDate !== (curSlot.acquiredDate || '') ||
+      preserved.note !== (curSlot.note || '')
+    ));
+    if (hasUnsavedDraft && !confirm('有未儲存的修改，確定切換到其他小卡嗎？')) return;
+
+    if (typeof window.triggerHaptic === 'function') window.triggerHaptic(8);
+    this.onSlotClick(nextSlot.idx, { discardDraft: true });
+  },
+
   onSlotClick(slotIdx, opts = {}) {
     const s = this.getActiveSeries();
-    const slot = s?.slots.find(x => x.idx === slotIdx);
+    const slotPos = Array.isArray(s?.slots) ? s.slots.findIndex(x => x.idx === slotIdx) : -1;
+    const slot = slotPos >= 0 ? s.slots[slotPos] : null;
     if (!s || !slot) return;
+    const hasPrev = slotPos > 0;
+    const hasNext = slotPos < s.slots.length - 1;
 
     const modal = document.getElementById('pcSlotModal');
     const body = document.getElementById('pcSlotModalBody');
@@ -1849,15 +2520,23 @@ window.PCApp = {
     const spec = this.getSeriesRatioSpec(s);
     const frontRad = this.getSlotCssRadius(slot.radiusPct, s);
     const backRad = this.getSlotCssRadius(typeof slot.backRadiusPct === 'number' ? slot.backRadiusPct : s.backRadiusPct, s);
-    const imgSrc = slot.realImg || slot.sampleImg;
-    const backSrc = slot.realBackImg || s.backImage;
+    const hasReal = this.hasSlotImg(slot, 'realImg');
+    const hasSample = this.hasSlotImg(slot, 'sampleImg');
+    const hasBack = this.hasSlotImg(slot, 'realBackImg');
+    const hasSeriesBack = this.hasSeriesImg(s, 'backImage');
+    const hasFront = hasReal || hasSample;
+    const hasAnyBack = hasBack || hasSeriesBack;
+    const hasPreAiReal = this.hasSlotImg(slot, 'preAiRealImg');
+    const hasPreAiBack = this.hasSlotImg(slot, 'preAiBackImg');
+    const imgSrc = slot.realImg || slot.sampleImg || (hasFront ? this.getSlotDisplayThumb(s, slot).src : '');
+    const backSrc = slot.realBackImg || s.backImage || '';
     const numStr = '#' + String(slot.idx).padStart(3, '0');
-    const isLocked = slot.qty === 0 && !slot.realImg;
+    const isLocked = slot.qty === 0 && !hasReal;
 
     let activeSide;
     if (opts?.side === 'front' || opts?.side === 'back') activeSide = opts.side;
     else if (isSameOpenSlot && (this.state.detailSide === 'front' || this.state.detailSide === 'back')) activeSide = this.state.detailSide;
-    else activeSide = (!imgSrc && slot.realBackImg) ? 'back' : 'front';
+    else activeSide = (!hasFront && hasBack) ? 'back' : 'front';
     this.state.detailSide = activeSide;
     const isBackActive = activeSide === 'back';
 
@@ -1869,18 +2548,18 @@ window.PCApp = {
       : 'bg-zinc-400 p-[2.5px]';
     const foilHtml = slot.rarity === 'SIGN' ? '<div class="pc-sign-foil"></div>' : (slot.rarity === 'HOLO' ? '<div class="pc-holo-foil"></div>' : '');
 
-    const exportPanelHtml = (imgSrc || backSrc) ? (imgSrc ? `
-      <div id="pcSlotExportPanel" class="${exportOpen ? '' : 'hidden '}rounded-xl border-2 border-cheki-dark bg-sky-50 p-2 grid ${backSrc ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5">
+    const exportPanelHtml = (hasFront || hasAnyBack) ? (hasFront ? `
+      <div id="pcSlotExportPanel" class="${exportOpen ? '' : 'hidden '}rounded-xl border-2 border-cheki-dark bg-sky-50 p-2 grid ${hasAnyBack ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5">
         <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'front')" class="py-2 px-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 border-2 border-cheki-dark font-black text-[11px] text-blue-950 active:scale-95 whitespace-nowrap">
-          ⬇️ ${slot.realImg ? '下載真卡' : '下載底圖'}
+          ⬇️ ${hasReal ? '下載真卡' : '下載底圖'}
         </button>
-        ${backSrc ? `
+        ${hasAnyBack ? `
           <button type="button" onclick="PCApp.downloadSingleSlotImage(${slot.idx}, 'back')" class="py-2 px-1.5 rounded-xl bg-white hover:bg-zinc-100 border-2 border-cheki-dark font-black text-[11px] text-zinc-800 active:scale-95 whitespace-nowrap">
             ⬇️ 下載背面
           </button>
         ` : ''}
         <button type="button" onclick="PCApp.downloadSlotShowcaseCard(${slot.idx})" class="py-2 px-1.5 rounded-xl bg-pink-100 hover:bg-pink-200 border-2 border-cheki-dark font-black text-[11px] text-pink-950 active:scale-95 whitespace-nowrap">
-          🖼️ ${backSrc ? '雙面紀念卡' : '收藏展示卡'}
+          🖼️ ${hasAnyBack ? '雙面紀念卡' : '收藏展示卡'}
         </button>
       </div>
     ` : `
@@ -1892,19 +2571,19 @@ window.PCApp = {
     `) : '';
 
     const manageBtns = [];
-    if (slot.realImg) {
+    if (hasReal) {
       manageBtns.push({ onclick: `PCApp.clearSlotRealImg(${slot.idx})`, cls: 'bg-zinc-100 text-rose-700', label: '↩️ 恢復預覽底圖' });
     }
-    if (!slot.realImg && slot.realBackImg) {
+    if (!hasReal && hasBack) {
       manageBtns.push({ onclick: `PCApp.moveBackImgToFront(${slot.idx})`, cls: 'bg-indigo-100 text-indigo-900', label: '🔄 移作正面真卡' });
     }
-    if (slot.realBackImg) {
+    if (hasBack) {
       manageBtns.push({ onclick: `PCApp.clearSlotBackImg(${slot.idx})`, cls: 'bg-rose-50 text-rose-700', label: '🗑️ 移除獨立卡背' });
     }
-    if (slot.preAiRealImg) {
+    if (hasPreAiReal) {
       manageBtns.push({ onclick: `PCApp.undoSlotAiRemaster(${slot.idx}, 'front')`, cls: 'bg-amber-50 text-amber-900', label: '↩️ 還原正面 AI 前原圖' });
     }
-    if (slot.preAiBackImg) {
+    if (hasPreAiBack) {
       manageBtns.push({ onclick: `PCApp.undoSlotAiRemaster(${slot.idx}, 'back')`, cls: 'bg-amber-50 text-amber-900', label: '↩️ 還原背面 AI 前原圖' });
     }
     const moreManageHtml = manageBtns.length ? `
@@ -1924,12 +2603,16 @@ window.PCApp = {
     ` : '';
 
     body.innerHTML = `
-      <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
-        <div class="min-w-0 pr-2">
+      <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2 gap-1.5">
+        <div class="min-w-0 pr-1 flex-1">
           <span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">${numStr} · 款式 ${this.esc(slot.variant)}</span>
           <h4 class="font-black text-base mt-0.5 truncate">${this.esc(slot.member)}</h4>
         </div>
-        <button type="button" onclick="PCApp.closeSlotModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm shrink-0">✕</button>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" id="pcSlotPrevBtn" onclick="PCApp.stepOpenSlot(-1)" ${hasPrev ? '' : 'disabled'} title="上一張" class="w-8 h-8 rounded-full bg-zinc-100 neo-btn font-black text-xs shrink-0 flex items-center justify-center ${hasPrev ? 'active:scale-95' : 'opacity-40'}">◀</button>
+          <button type="button" id="pcSlotNextBtn" onclick="PCApp.stepOpenSlot(1)" ${hasNext ? '' : 'disabled'} title="下一張" class="w-8 h-8 rounded-full bg-zinc-100 neo-btn font-black text-xs shrink-0 flex items-center justify-center ${hasNext ? 'active:scale-95' : 'opacity-40'}">▶</button>
+          <button type="button" onclick="PCApp.closeSlotModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm shrink-0">✕</button>
+        </div>
       </div>
 
       <!-- 3D 全息傾斜與翻面舞台 -->
@@ -1942,18 +2625,20 @@ window.PCApp = {
                 : `<span class="text-zinc-500 font-black text-sm">${numStr} 尚未墊底</span>`}
               ${foilHtml}
               <div class="pc-holo-glare"></div>
-              ${slot.realImg ? `<span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-emerald-400 text-zinc-950 font-black text-[10px] shadow">✨ 實物真卡</span>` : ''}
+              ${hasReal ? `<span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-emerald-400 text-zinc-950 font-black text-[10px] shadow">✨ 實物真卡</span>` : ''}
             </div>
           </div>
-          <div class="pc-3d-face pc-3d-back absolute inset-0 ${backSrc ? 'overflow-hidden shadow-2xl' : `${borderCls} shadow-2xl`}" style="border-radius:${backRad}; opacity:${isBackActive ? '1' : '0'};">
+          <div class="pc-3d-face pc-3d-back absolute inset-0 ${hasAnyBack ? 'overflow-hidden shadow-2xl' : `${borderCls} shadow-2xl`}" style="border-radius:${backRad}; opacity:${isBackActive ? '1' : '0'};">
             ${backSrc
               ? `<div class="w-full h-full overflow-hidden relative flex items-center justify-center" style="border-radius:${backRad};"><img src="${backSrc}" draggable="false" class="w-full h-full object-cover pointer-events-none"><div class="pc-holo-glare"></div></div>`
-              : `<div class="w-full h-full overflow-hidden bg-gradient-to-br from-indigo-950 via-slate-900 to-zinc-950 relative flex flex-col items-center justify-center p-3 text-center" style="border-radius:${backRad};"><div class="text-3xl mb-1">🃏</div><p class="font-black text-xs text-sky-300">${this.esc(s.title)}</p><p class="text-[11px] font-bold text-zinc-400 mt-1">${numStr} · ${this.esc(slot.member)}</p><p class="text-[10px] text-zinc-500 mt-2">可於下方掃描獨立卡背<br>或設定系列共用卡背</p></div>`}
+              : (hasAnyBack
+                ? `<div class="w-full h-full overflow-hidden bg-zinc-900 relative flex items-center justify-center p-3 text-center" style="border-radius:${backRad};"><span class="text-xs font-black text-zinc-300">⏳ 載入高清卡背中...</span></div>`
+                : `<div class="w-full h-full overflow-hidden bg-gradient-to-br from-indigo-950 via-slate-900 to-zinc-950 relative flex flex-col items-center justify-center p-3 text-center" style="border-radius:${backRad};"><div class="text-3xl mb-1">🃏</div><p class="font-black text-xs text-sky-300">${this.esc(s.title)}</p><p class="text-[11px] font-bold text-zinc-400 mt-1">${numStr} · ${this.esc(slot.member)}</p><p class="text-[10px] text-zinc-500 mt-2">可於下方掃描獨立卡背<br>或設定系列共用卡背</p></div>`)}
           </div>
         </div>
         <div id="pcSlotSideSwitch" class="pc-side-switch inline-flex items-center p-1 rounded-full bg-zinc-100 border-2 border-cheki-dark mt-2.5 gap-1">
           <button type="button" id="pcSlotSideFrontBtn" onclick="PCApp.setSlotDetailSide('front')" class="px-3.5 py-1 rounded-full text-[11px] font-black transition active:scale-95 ${!isBackActive ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-600'}">📸 正面</button>
-          <button type="button" id="pcSlotSideBackBtn" onclick="PCApp.setSlotDetailSide('back')" class="px-3.5 py-1 rounded-full text-[11px] font-black transition active:scale-95 inline-flex items-center gap-1 ${isBackActive ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-600'}">✍️ 背面${slot.realBackImg ? '<span class="pc-side-dot bg-emerald-400"></span>' : ''}</button>
+          <button type="button" id="pcSlotSideBackBtn" onclick="PCApp.setSlotDetailSide('back')" class="px-3.5 py-1 rounded-full text-[11px] font-black transition active:scale-95 inline-flex items-center gap-1 ${isBackActive ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-600'}">✍️ 背面${hasBack ? '<span class="pc-side-dot bg-emerald-400"></span>' : ''}</button>
         </div>
         <p class="text-[10px] font-bold text-zinc-400 mt-1">👆 拖曳 3D 賞閃膜 · 切換正／背面同步更新下方操作</p>
       </div>
@@ -2032,6 +2717,26 @@ window.PCApp = {
       });
     }
     this.bind3DTiltCard(slot.idx);
+
+    const needsHydrate = Boolean(s._v2Split && (
+      (hasReal && !slot.realImg) ||
+      (hasSample && !slot.sampleImg) ||
+      (hasBack && !slot.realBackImg) ||
+      (hasSeriesBack && !s.backImage)
+    ));
+    if (needsHydrate && !opts._fromHydrate) {
+      const reqSeriesId = s.id;
+      const reqSlotIdx = slot.idx;
+      this.hydrateSlotImages(s, reqSlotIdx).then((changed) => {
+        const curModal = document.getElementById('pcSlotModal');
+        if (changed && curModal && !curModal.classList.contains('hidden') &&
+            this.state.activeSeriesId === reqSeriesId && this.state.openSlotIdx === reqSlotIdx) {
+          this.onSlotClick(reqSlotIdx, { _fromHydrate: true });
+        }
+      }).catch(() => {});
+    } else if (s._v2Split) {
+      this.touchSlotLru(s.id, slot.idx);
+    }
   },
 
   bind3DTiltCard(slotIdx) {
@@ -2109,7 +2814,7 @@ window.PCApp = {
       this.state.justUnlockedIdx = slot.idx;
       if (typeof window.fireCheerConfetti === 'function') window.fireCheerConfetti();
     }
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { metaOnly: true });
     if (!ok) {
       this.state.justUnlockedIdx = -1;
       await this.loadSeriesList();
@@ -2123,7 +2828,7 @@ window.PCApp = {
     const slot = s?.slots.find(x => x.idx === slotIdx);
     if (!slot) return;
     slot[key] = val;
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { metaOnly: true });
     if (!ok) await this.loadSeriesList();
     this.onSlotClick(slotIdx);
     this.renderDex();
@@ -2150,7 +2855,7 @@ window.PCApp = {
     slot.acquiredDate = (document.getElementById('pcEditSlotDate')?.value || '').trim();
     slot.note = (document.getElementById('pcEditSlotNote')?.value || '').trim();
 
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { metaOnly: true });
     if (!ok) {
       await this.loadSeriesList();
       this.renderDex();
@@ -2165,14 +2870,15 @@ window.PCApp = {
     const s = this.getActiveSeries();
     const slot = s?.slots.find(x => x.idx === slotIdx);
     if (!s || !slot || !confirm('確定移除此格實物真卡並恢復顯示預覽底圖嗎？')) return;
-    slot.realImg = '';
-    delete slot.rawRectImg;
-    delete slot.preAiRealImg;
-    delete slot.scanSrcImg;
+    await this.hydrateSlotImages(s, slotIdx);
+    this.setSlotImgField(slot, 'realImg', '');
+    this.setSlotImgField(slot, 'rawRectImg', '');
+    this.setSlotImgField(slot, 'preAiRealImg', '');
+    this.setSlotImgField(slot, 'scanSrcImg', '');
     delete slot.scanParams;
     delete slot.scanSyncedLen;
     slot.isAiHD = false;
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { dirtySlotIdx: slot.idx });
     if (!ok) {
       await this.loadSeriesList();
       this.renderDex();
@@ -2185,21 +2891,22 @@ window.PCApp = {
   async clearSlotBackImg(slotIdx) {
     const s = this.getActiveSeries();
     const slot = s?.slots.find(x => x.idx === slotIdx);
-    if (!s || !slot || !slot.realBackImg || !confirm('確定移除此格獨立背面圖片嗎？')) return;
-    slot.realBackImg = '';
-    delete slot.rawRectBackImg;
-    delete slot.preAiBackImg;
-    delete slot.scanSrcBackImg;
+    if (!s || !slot || !this.hasSlotImg(slot, 'realBackImg') || !confirm('確定移除此格獨立背面圖片嗎？')) return;
+    this.setSlotImgField(slot, 'realBackImg', '');
+    this.setSlotImgField(slot, 'rawRectBackImg', '');
+    this.setSlotImgField(slot, 'preAiBackImg', '');
+    this.setSlotImgField(slot, 'scanSrcBackImg', '');
     delete slot.scanBackParams;
     delete slot.scanBackSyncedLen;
     delete slot.backRadiusPct;
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { dirtySlotIdx: slot.idx });
     if (!ok) {
       await this.loadSeriesList();
       this.renderDex();
       return;
     }
-    this.onSlotClick(slotIdx, { side: (slot.realImg || slot.sampleImg) ? 'front' : 'back' });
+    const hasFront = this.hasSlotImg(slot, 'realImg') || this.hasSlotImg(slot, 'sampleImg');
+    this.onSlotClick(slotIdx, { side: hasFront ? 'front' : 'back' });
     this.renderDex();
     if (typeof window.showChekiToast === 'function') window.showChekiToast('🗑️ 已移除此格獨立背面圖片！');
   },
@@ -2207,29 +2914,31 @@ window.PCApp = {
   async moveBackImgToFront(slotIdx) {
     const s = this.getActiveSeries();
     const slot = s?.slots.find(x => x.idx === slotIdx);
-    if (!s || !slot || !slot.realBackImg) return;
-    slot.realImg = slot.realBackImg;
-    slot.realBackImg = '';
-    delete slot.rawRectImg;
-    delete slot.rawRectBackImg;
+    if (!s || !slot || !this.hasSlotImg(slot, 'realBackImg')) return;
+    await this.hydrateSlotImages(s, slotIdx);
+    if (!slot.realBackImg) return;
+    this.setSlotImgField(slot, 'realImg', slot.realBackImg);
+    this.setSlotImgField(slot, 'realBackImg', '');
+    this.setSlotImgField(slot, 'rawRectImg', '');
+    this.setSlotImgField(slot, 'rawRectBackImg', '');
     if (slot.scanSrcBackImg && slot.scanBackParams) {
-      slot.scanSrcImg = slot.scanSrcBackImg;
+      this.setSlotImgField(slot, 'scanSrcImg', slot.scanSrcBackImg);
       slot.scanParams = slot.scanBackParams;
       slot.scanSyncedLen = slot.realImg.length;
     } else {
-      delete slot.scanSrcImg;
+      this.setSlotImgField(slot, 'scanSrcImg', '');
       delete slot.scanParams;
       delete slot.scanSyncedLen;
     }
-    delete slot.scanSrcBackImg;
+    this.setSlotImgField(slot, 'scanSrcBackImg', '');
     delete slot.scanBackParams;
     delete slot.scanBackSyncedLen;
     if (slot.preAiBackImg) {
-      slot.preAiRealImg = slot.preAiBackImg;
-      delete slot.preAiBackImg;
+      this.setSlotImgField(slot, 'preAiRealImg', slot.preAiBackImg);
+      this.setSlotImgField(slot, 'preAiBackImg', '');
       slot.isAiHD = true;
     } else {
-      delete slot.preAiRealImg;
+      this.setSlotImgField(slot, 'preAiRealImg', '');
       slot.isAiHD = false;
     }
     if (typeof slot.backRadiusPct === 'number') { slot.radiusPct = slot.backRadiusPct; delete slot.backRadiusPct; }
@@ -2237,7 +2946,7 @@ window.PCApp = {
       slot.qty = 1; slot.wish = false; this.state.justUnlockedIdx = slot.idx;
       if (typeof window.fireCheerConfetti === 'function') window.fireCheerConfetti();
     }
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { dirtySlotIdx: slot.idx });
     if (!ok) {
       this.state.justUnlockedIdx = -1;
       await this.loadSeriesList();
@@ -2254,13 +2963,15 @@ window.PCApp = {
     const slot = s?.slots.find(x => x.idx === slotIdx);
     if (!s || !slot) return;
     if (side === 'back') {
-      if (!slot.preAiBackImg || !confirm('確定還原背面至 AI 高清化之前的原始掃描圖嗎？')) return;
-      slot.realBackImg = slot.preAiBackImg;
-      delete slot.preAiBackImg;
-      delete slot.rawRectBackImg;
+      if (!this.hasSlotImg(slot, 'preAiBackImg') || !confirm('確定還原背面至 AI 高清化之前的原始掃描圖嗎？')) return;
+      await this.hydrateSlotImages(s, slotIdx);
+      if (!slot.preAiBackImg) return;
+      this.setSlotImgField(slot, 'realBackImg', slot.preAiBackImg);
+      this.setSlotImgField(slot, 'preAiBackImg', '');
+      this.setSlotImgField(slot, 'rawRectBackImg', '');
       if (slot.scanSrcBackImg) slot.scanBackSyncedLen = slot.realBackImg.length;
       this.state.autoFlipSlotOnce = slot.idx;
-      const ok = await this.saveSeries(s);
+      const ok = await this.saveSeries(s, { dirtySlotIdx: slot.idx });
       if (!ok) {
         this.state.autoFlipSlotOnce = -1;
         await this.loadSeriesList();
@@ -2272,13 +2983,15 @@ window.PCApp = {
       if (typeof window.showChekiToast === 'function') window.showChekiToast('↩️ 已還原背面至 AI 修圖前的原始圖！');
       return;
     }
-    if (!slot.preAiRealImg || !confirm('確定還原至 AI 高清化之前的原始掃描圖嗎？')) return;
-    slot.realImg = slot.preAiRealImg;
-    delete slot.preAiRealImg;
-    delete slot.rawRectImg;
+    if (!this.hasSlotImg(slot, 'preAiRealImg') || !confirm('確定還原至 AI 高清化之前的原始掃描圖嗎？')) return;
+    await this.hydrateSlotImages(s, slotIdx);
+    if (!slot.preAiRealImg) return;
+    this.setSlotImgField(slot, 'realImg', slot.preAiRealImg);
+    this.setSlotImgField(slot, 'preAiRealImg', '');
+    this.setSlotImgField(slot, 'rawRectImg', '');
     if (slot.scanSrcImg) slot.scanSyncedLen = slot.realImg.length;
     slot.isAiHD = false;
-    const ok = await this.saveSeries(s);
+    const ok = await this.saveSeries(s, { dirtySlotIdx: slot.idx });
     if (!ok) {
       await this.loadSeriesList();
       this.renderDex();
@@ -2562,6 +3275,9 @@ Object.assign(PCApp, {
 
           <button type="button" id="pcScanSaveSubmitBtn" onclick="PCApp.saveScannedCard()" class="w-full py-3 rounded-2xl bg-cheki-accent text-white neo-btn font-black text-xs active:scale-95">
             ✨ 儲存正面真卡並點亮圖鑑
+          </button>
+          <button type="button" id="pcScanSaveNextBtn" onclick="PCApp.saveScannedCard({ scanNext: true })" class="hidden w-full py-2.5 rounded-2xl bg-emerald-400 text-zinc-950 neo-btn font-black text-xs active:scale-95">
+            ${this.esc(this.tr('pc.saveAndScanNext', '⏭️ 儲存並掃下一張'))}
           </button>
           <div class="text-center pt-0.5">
             <button type="button" onclick="PCApp.downloadCurrentScannerPreview()" class="px-3 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-600 font-black text-[11px] active:scale-95">
@@ -3033,7 +3749,7 @@ Object.assign(PCApp, {
           sampleImg: dataUrl, realImg: '', realBackImg: '', qty: 0, wish: false, rarity: 'N', note: ''
         });
       } else {
-        s.slots[i].sampleImg = dataUrl;
+        this.setSlotImgField(s.slots[i], 'sampleImg', dataUrl);
       }
     });
 
@@ -3049,7 +3765,7 @@ Object.assign(PCApp, {
   // --------------------------------------------------------------------------
   triggerSeriesBackUpload() {
     const s = this.getActiveSeries();
-    if (s?.backImage) return this.editSeriesBackImage();
+    if (this.hasSeriesImg(s, 'backImage')) return this.editSeriesBackImage();
     this.openCardScanner(-1, 'seriesBack');
   },
 
@@ -3158,9 +3874,25 @@ Object.assign(PCApp, {
     this.scheduleScanRender(true);
   },
 
+  findNextScanSlot(s, currentIdx, side = 'front') {
+    const slots = Array.isArray(s?.slots) ? s.slots : [];
+    if (!slots.length || side === 'seriesBack') return null;
+    const isMissingTarget = (sl) => side === 'back' ? !this.hasSlotImg(sl, 'realBackImg') : !this.hasSlotImg(sl, 'realImg');
+    const curPos = slots.findIndex(x => Number(x.idx) === Number(currentIdx));
+    const start = curPos >= 0 ? curPos + 1 : 0;
+    for (let offset = 0; offset < slots.length; offset++) {
+      const idx = (start + offset) % slots.length;
+      const cand = slots[idx];
+      if (!cand || Number(cand.idx) === Number(currentIdx)) continue;
+      if (isMissingTarget(cand)) return cand;
+    }
+    return null;
+  },
+
   async editSeriesBackImage() {
     const s = this.getActiveSeries();
-    if (!s?.backImage) return this.openCardScanner(-1, 'seriesBack');
+    if (!s || !this.hasSeriesImg(s, 'backImage')) return this.openCardScanner(-1, 'seriesBack');
+    await this.hydrateSeriesBack(s);
     const hasLossless = Boolean(s.backScanSrcImg && s.backScanParams);
     const src = hasLossless ? s.backScanSrcImg : (s.backRawRectImg || s.backImage);
     const im = await this.loadImgAsync(src);
@@ -3174,6 +3906,8 @@ Object.assign(PCApp, {
     const s = this.getActiveSeries();
     const slot = s?.slots.find(x => x.idx === slotIdx);
     if (!s || !slot) return;
+
+    await this.hydrateSlotImages(s, slotIdx);
 
     const isBack = side === 'back';
     const hasLossless = isBack
@@ -3272,6 +4006,14 @@ Object.assign(PCApp, {
     const saveBtn = document.getElementById('pcScanSaveSubmitBtn');
     if (saveBtn) {
       saveBtn.textContent = side === 'seriesBack' ? '✨ 儲存為系列共用卡背' : (side === 'back' ? '✨ 儲存至獨立背面（存後自動翻面）' : '✨ 儲存正面真卡並點亮圖鑑');
+    }
+    const saveNextBtn = document.getElementById('pcScanSaveNextBtn');
+    if (saveNextBtn) {
+      const nextSlot = side === 'seriesBack' ? null : this.findNextScanSlot(this.getActiveSeries(), sc.slotIdx, side);
+      saveNextBtn.classList.toggle('hidden', !nextSlot);
+      if (nextSlot) {
+        saveNextBtn.textContent = `${this.tr('pc.saveAndScanNext', '⏭️ 儲存並掃下一張')} (#${String(nextSlot.idx).padStart(3, '0')})`;
+      }
     }
 
     Object.keys(this.CARD_RATIOS).forEach(k => {
@@ -4052,14 +4794,17 @@ Object.assign(PCApp, {
     }, 'image/png');
   },
 
-  async saveScannedCard() {
+  async saveScannedCard(opts = {}) {
     const sc = this.scanner;
     const s = this.getActiveSeries();
     if (!s || !sc.img) return alert('請先拍攝或選取實體小卡相片！');
 
     const saveBtn = document.getElementById('pcScanSaveSubmitBtn');
+    const nextBtn = document.getElementById('pcScanSaveNextBtn');
     const oldTxt = saveBtn?.textContent;
+    const oldNextTxt = nextBtn?.textContent;
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳ 正在拉直並合成高清真卡...'; }
+    if (nextBtn) { nextBtn.disabled = true; }
 
     await new Promise(r => setTimeout(r, 30));
     try {
@@ -4094,11 +4839,14 @@ Object.assign(PCApp, {
       const dataUrl = rectOut.toDataURL('image/jpeg', 0.90);
 
       if (sc.targetSide === 'seriesBack') {
-        s.backImage = dataUrl;
-        delete s.backRawRectImg;
+        this.setSeriesImgField(s, 'backImage', dataUrl);
+        this.setSeriesImgField(s, 'backRawRectImg', '');
         s.backRadiusPct = sc.radiusPct;
-        if (scanSrcUrl) { s.backScanSrcImg = scanSrcUrl; s.backScanParams = scanParams; }
-        const okBack = await this.saveSeries(s);
+        if (scanSrcUrl) {
+          this.setSeriesImgField(s, 'backScanSrcImg', scanSrcUrl);
+          s.backScanParams = scanParams;
+        }
+        const okBack = await this.saveSeries(s, { dirtySeriesBack: true });
         if (!okBack) {
           await this.loadSeriesList();
           this.renderDex();
@@ -4112,23 +4860,24 @@ Object.assign(PCApp, {
 
       const slot = s.slots.find(x => x.idx === sc.slotIdx);
       if (!slot) return;
-      if (sc.targetSide === 'back') {
-        slot.realBackImg = dataUrl;
-        delete slot.rawRectBackImg;
+      const savedSide = sc.targetSide;
+      if (savedSide === 'back') {
+        this.setSlotImgField(slot, 'realBackImg', dataUrl);
+        this.setSlotImgField(slot, 'rawRectBackImg', '');
         slot.backRadiusPct = sc.radiusPct;
         if (scanSrcUrl) {
-          slot.scanSrcBackImg = scanSrcUrl;
+          this.setSlotImgField(slot, 'scanSrcBackImg', scanSrcUrl);
           slot.scanBackParams = scanParams;
           slot.scanBackSyncedLen = dataUrl.length;
         }
-        this.state.autoFlipSlotOnce = slot.idx;
+        this.state.autoFlipSlotOnce = opts?.scanNext ? -1 : slot.idx;
       } else {
-        slot.realImg = dataUrl;
-        delete slot.rawRectImg;
+        this.setSlotImgField(slot, 'realImg', dataUrl);
+        this.setSlotImgField(slot, 'rawRectImg', '');
         slot.radiusPct = sc.radiusPct;
         slot.isAiHD = false;
         if (scanSrcUrl) {
-          slot.scanSrcImg = scanSrcUrl;
+          this.setSlotImgField(slot, 'scanSrcImg', scanSrcUrl);
           slot.scanParams = scanParams;
           slot.scanSyncedLen = dataUrl.length;
         }
@@ -4136,7 +4885,7 @@ Object.assign(PCApp, {
           slot.qty = 1; slot.wish = false; this.state.justUnlockedIdx = slot.idx;
         }
       }
-      const savedOk = await this.saveSeries(s);
+      const savedOk = await this.saveSeries(s, { dirtySlotIdx: slot.idx });
       if (!savedOk) {
         this.state.justUnlockedIdx = -1;
         this.state.autoFlipSlotOnce = -1;
@@ -4144,18 +4893,32 @@ Object.assign(PCApp, {
         this.renderDex();
         return;
       }
-      if (sc.targetSide !== 'back' && this.state.justUnlockedIdx === slot.idx && typeof window.fireCheerConfetti === 'function') {
+      if (savedSide !== 'back' && this.state.justUnlockedIdx === slot.idx && typeof window.fireCheerConfetti === 'function') {
         window.fireCheerConfetti();
       }
+      if (typeof window.triggerHaptic === 'function') window.triggerHaptic(16);
+
+      if (opts?.scanNext) {
+        const nextSlot = this.findNextScanSlot(s, slot.idx, savedSide);
+        if (nextSlot) {
+          this.renderDex();
+          this.openCardScanner(nextSlot.idx, savedSide);
+          if (typeof window.showChekiToast === 'function') {
+            window.showChekiToast(`✅ 已儲存 #${String(slot.idx).padStart(3, '0')}，接著掃描 #${String(nextSlot.idx).padStart(3, '0')}！`, 3000);
+          }
+          return;
+        }
+      }
+
       this.closeCardScanner();
       this.onSlotClick(slot.idx);
       this.renderDex();
-      if (typeof window.triggerHaptic === 'function') window.triggerHaptic(16);
       if (typeof window.showChekiToast === 'function') {
-        window.showChekiToast(sc.targetSide === 'back' ? '✍️ 已儲存小卡獨立背面（已自動翻面）！' : `✨ #${String(slot.idx).padStart(3, '0')} 無損真卡入庫成功！`, 3200);
+        window.showChekiToast(savedSide === 'back' ? '✍️ 已儲存小卡獨立背面（已自動翻面）！' : `✨ #${String(slot.idx).padStart(3, '0')} 無損真卡入庫成功！`, 3200);
       }
     } finally {
       if (saveBtn) { saveBtn.disabled = false; if (oldTxt) saveBtn.textContent = oldTxt; }
+      if (nextBtn) { nextBtn.disabled = false; if (oldNextTxt) nextBtn.textContent = oldNextTxt; }
     }
   }
 });
@@ -4321,6 +5084,7 @@ Object.assign(PCApp, {
       seekMode: 'missing',
       cols: 6,
       onlyMarked: false,
+      showLabels: true,
       note: (() => {
         try {
           if (typeof localStorage !== 'undefined') {
@@ -4337,7 +5101,7 @@ Object.assign(PCApp, {
         return '面交 / 郵寄交換歡迎 DM ✨';
       })()
     },
-    posterCfg: { cols: 6, dimMissing: true },
+    posterCfg: { cols: 6, dimMissing: true, showLabels: true },
     _aiPreviewRaf: null,
     _aiTmpCanvas: null,
 
@@ -4516,6 +5280,10 @@ Object.assign(PCApp, {
                 <input type="checkbox" checked onchange="PCApp.setPosterOption('dimMissing', this.checked)" class="w-4 h-4 accent-indigo-600 rounded">
                 <span>未點亮小卡顯示為灰階鎖定狀態</span>
               </label>
+              <label class="flex items-center gap-2 text-[11px] font-bold text-zinc-700 cursor-pointer">
+                <input id="pcPosterShowLabelsCb" type="checkbox" ${this.posterCfg.showLabels ? 'checked' : ''} onchange="PCApp.setPosterOption('showLabels', this.checked)" class="w-4 h-4 accent-indigo-600 rounded">
+                <span>${this.esc(this.tr('pc.showLabels', '🏷️ 顯示成員名稱與款式'))}</span>
+              </label>
               <div class="grid grid-cols-2 gap-1.5">
                 <button type="button" onclick="PCApp.exportShowcasePoster(false)" class="py-2 rounded-xl bg-cheki-accent text-white neo-btn font-black text-xs active:scale-95">⬇️ 下載圖鑑海報</button>
                 <button type="button" onclick="PCApp.exportShowcasePoster(true)" class="py-2 rounded-xl bg-sky-300 text-zinc-950 neo-btn font-black text-xs active:scale-95">📤 分享至 X / IG</button>
@@ -4563,6 +5331,10 @@ Object.assign(PCApp, {
               <label class="flex items-center gap-2 text-[11px] font-bold text-zinc-700 cursor-pointer">
                 <input id="pcTradeOnlyMarkedCb" type="checkbox" onchange="PCApp.setTradeOption('onlyMarked', this.checked)" class="w-4 h-4 accent-indigo-600 rounded">
                 <span>${this.esc(this.tr('pc.tradeOnlyMarked', '🎯 只顯示有「譲／求」嘅小卡（精簡版）'))}</span>
+              </label>
+              <label class="flex items-center gap-2 text-[11px] font-bold text-zinc-700 cursor-pointer">
+                <input id="pcTradeShowLabelsCb" type="checkbox" ${this.tradeCfg.showLabels ? 'checked' : ''} onchange="PCApp.setTradeOption('showLabels', this.checked)" class="w-4 h-4 accent-indigo-600 rounded">
+                <span>${this.esc(this.tr('pc.showLabels', '🏷️ 顯示成員名稱與款式'))}</span>
               </label>
               <input id="pcTradeNoteInput" type="text" value="${this.esc(this.tradeCfg.note || '')}" oninput="PCApp.onTradeNoteInput(this.value)" placeholder="輸入交換條件備註..." class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark font-bold text-xs bg-zinc-50">
             </div>
@@ -4750,6 +5522,8 @@ Object.assign(PCApp, {
       const slot = s?.slots.find(x => x.idx === slotIdx);
       if (!s || !slot) return;
 
+      await this.hydrateSlotImages(s, slotIdx);
+
       this.aiState.slotIdx = slotIdx;
       this.aiState.side = side;
       this.aiState.preset = 'standard';
@@ -4765,7 +5539,7 @@ Object.assign(PCApp, {
         box.style.aspectRatio = spec.css;
         box.style.borderRadius = this.getSlotCssRadius(radPct, s);
       }
-      document.getElementById('pcAiSideBar')?.classList.toggle('hidden', !(slot.realBackImg || s.backImage));
+      document.getElementById('pcAiSideBar')?.classList.toggle('hidden', !(this.hasSlotImg(slot, 'realBackImg') || this.hasSeriesImg(s, 'backImage')));
 
       this.syncAiSelectorsUI();
       const kInp = document.getElementById('pcAiKeyInput');
@@ -5269,7 +6043,7 @@ Object.assign(PCApp, {
           );
         }
       } catch (err) {
-        alert('請改按下方「📋 複製指令＋存圖」手動上傳至 Gemini App！');
+        alert('請改按下方「備用：存圖＋複製指令」手動上傳至 Gemini App！');
       }
     },
 
@@ -5532,18 +6306,24 @@ Object.assign(PCApp, {
       const rectUrl = rectCv.toDataURL('image/jpeg', 0.90);
 
       if (this.aiState.side === 'back') {
-        if (!slot.preAiBackImg && slot.realBackImg) slot.preAiBackImg = slot.realBackImg;
-        slot.realBackImg = rectUrl;
-        delete slot.rawRectBackImg;
+        await this.hydrateSlotImages(s, slot.idx);
+        if (!this.hasSlotImg(slot, 'preAiBackImg') && slot.realBackImg) {
+          this.setSlotImgField(slot, 'preAiBackImg', slot.realBackImg);
+        }
+        this.setSlotImgField(slot, 'realBackImg', rectUrl);
+        this.setSlotImgField(slot, 'rawRectBackImg', '');
         this.state.autoFlipSlotOnce = slot.idx;
       } else {
-        if (!slot.preAiRealImg && slot.realImg) slot.preAiRealImg = slot.realImg;
-        slot.realImg = rectUrl;
-        delete slot.rawRectImg;
+        await this.hydrateSlotImages(s, slot.idx);
+        if (!this.hasSlotImg(slot, 'preAiRealImg') && slot.realImg) {
+          this.setSlotImgField(slot, 'preAiRealImg', slot.realImg);
+        }
+        this.setSlotImgField(slot, 'realImg', rectUrl);
+        this.setSlotImgField(slot, 'rawRectImg', '');
         slot.isAiHD = true;
         if ((slot.qty || 0) === 0) { slot.qty = 1; slot.wish = false; this.state.justUnlockedIdx = slot.idx; }
       }
-      const savedOk = await this.saveSeries(s);
+      const savedOk = await this.saveSeries(s, { dirtySlotIdx: slot.idx });
       if (!savedOk) {
         await this.loadSeriesList();
         this.renderDex();
@@ -5573,7 +6353,10 @@ Object.assign(PCApp, {
       const s = this.getActiveSeries();
       const slot = s?.slots.find(x => x.idx === slotIdx);
       if (!s || !slot) return;
-      const src = side === 'back' ? (slot.realBackImg || s.backImage) : (slot.realImg || slot.sampleImg);
+      const hasReal = this.hasSlotImg(slot, 'realImg');
+      const src = side === 'back'
+        ? ((await this.loadSlotImageFromDbOrMem(s, slot, 'realBackImg')) || (await this.loadSlotImageFromDbOrMem(s, null, 'backImage')))
+        : ((await this.loadSlotImageFromDbOrMem(s, slot, 'realImg')) || (await this.loadSlotImageFromDbOrMem(s, slot, 'sampleImg')));
       if (!src) return alert('此面尚未有圖片可下載！');
       const radPct = side === 'back'
         ? (typeof slot.backRadiusPct === 'number' ? slot.backRadiusPct : (typeof s.backRadiusPct === 'number' ? s.backRadiusPct : 6))
@@ -5582,7 +6365,7 @@ Object.assign(PCApp, {
       if (!blob) return;
       const num = String(slot.idx).padStart(3, '0');
       const vName = this.safeFileName(slot.variant || 'var');
-      const suffix = side === 'back' ? 'back' : (slot.realImg ? 'real' : 'sample');
+      const suffix = side === 'back' ? 'back' : (hasReal ? 'real' : 'sample');
       this.triggerBlobDownload(blob, `${this.safeFileName(s.title)}_#${num}_${this.safeFileName(slot.member)}_${vName}_${suffix}.png`);
       if (typeof window.showChekiToast === 'function') window.showChekiToast(`⬇️ 已下載 #${num} 高清圖！`);
     },
@@ -5591,8 +6374,11 @@ Object.assign(PCApp, {
       const s = this.getActiveSeries();
       const slot = s?.slots.find(x => x.idx === slotIdx);
       if (!s || !slot) return;
-      const frontImg = await this.loadImgAsync(slot.realImg || slot.sampleImg);
-      const backImg = await this.loadImgAsync(slot.realBackImg || s.backImage);
+      const hasReal = this.hasSlotImg(slot, 'realImg');
+      const frontSrc = (await this.loadSlotImageFromDbOrMem(s, slot, 'realImg')) || (await this.loadSlotImageFromDbOrMem(s, slot, 'sampleImg'));
+      const backSrc = (await this.loadSlotImageFromDbOrMem(s, slot, 'realBackImg')) || (await this.loadSlotImageFromDbOrMem(s, null, 'backImage'));
+      const frontImg = await this.loadImgAsync(frontSrc);
+      const backImg = await this.loadImgAsync(backSrc);
       if (!frontImg) return;
 
       const spec = this.getSeriesRatioSpec(s);
@@ -5632,7 +6418,7 @@ Object.assign(PCApp, {
         drawCard(frontImg, pad, 128, 'FRONT 正面', slot.radiusPct);
         drawCard(backImg, pad + cardW + gap, 128, 'BACK 背面', slot.backRadiusPct ?? s.backRadiusPct);
       } else {
-        drawCard(frontImg, (W - cardW) / 2, 128, slot.realImg ? '✨ 實物高清真卡' : 'PREVIEW', slot.radiusPct);
+        drawCard(frontImg, (W - cardW) / 2, 128, hasReal ? '✨ 實物高清真卡' : 'PREVIEW', slot.radiusPct);
       }
       ctx.fillStyle = '#A1A1AA'; ctx.font = '700 16px sans-serif';
       ctx.fillText(`ChekiPocket Photocard Dex · ${this.localDateStr()}`, W / 2, H - 22);
@@ -5648,8 +6434,8 @@ Object.assign(PCApp, {
       const s = this.getActiveSeries();
       if (!s) return;
       this.posterCfg.cols = s.slots.length >= 12 ? 6 : (s.groupCols || 3);
-      const realCnt = s.slots.filter(x => Boolean(x.realImg)).length;
-      const anyCnt = s.slots.filter(x => Boolean(x.realImg || x.sampleImg)).length;
+      const realCnt = s.slots.filter(x => this.hasSlotImg(x, 'realImg')).length;
+      const anyCnt = s.slots.filter(x => this.hasSlotImg(x, 'realImg') || this.hasSlotImg(x, 'sampleImg')).length;
       const hint = document.getElementById('pcZipCountHint');
       if (hint) hint.textContent = `目前系列共 ${s.slots.length} 格：已有 ${realCnt} 張高清真卡、${anyCnt} 張可匯出圖檔`;
       this.updatePosterButtonsUI();
@@ -5666,6 +6452,33 @@ Object.assign(PCApp, {
         const el = document.getElementById('pcPosterCols' + n);
         if (el) el.className = `px-2 py-0.5 rounded-lg border border-cheki-dark text-[10px] font-black ${this.posterCfg.cols === Number(n) ? 'bg-indigo-600 text-white' : 'bg-zinc-100 text-zinc-700'}`;
       });
+      const showLblCb = document.getElementById('pcPosterShowLabelsCb');
+      if (showLblCb) showLblCb.checked = Boolean(this.posterCfg.showLabels);
+    },
+
+    drawCanvasSlotLabelPill(ctx, sl, x, y, cardW, bottomY, cols) {
+      const memberStr = String(sl?.member || '').trim();
+      const variantStr = String(sl?.variant || '').trim();
+      let label = [memberStr, variantStr].filter(Boolean).join('·');
+      if (!label) return;
+      const maxChars = cols === 6 ? 10 : 18;
+      if (label.length > maxChars) label = label.slice(0, maxChars - 1) + '…';
+      const fontSize = cols === 6 ? 12 : 17;
+      const pillH = cols === 6 ? 20 : 28;
+      const pillPadX = cols === 6 ? 6 : 10;
+      const sideMargin = cols === 6 ? 5 : 8;
+      ctx.font = `900 ${fontSize}px "Zen Maru Gothic", sans-serif`;
+      const measuredW = typeof ctx.measureText === 'function' ? ctx.measureText(label).width : (label.length * fontSize * 0.72);
+      const pillW = Math.min(cardW - sideMargin * 2, Math.max(36, measuredW + pillPadX * 2));
+      const pillX = x + Math.round((cardW - pillW) / 2);
+      const pillY = Math.max(y + 28, Math.round(bottomY - pillH));
+      ctx.fillStyle = 'rgba(24,24,27,0.82)';
+      this.pcRoundRectPath(ctx, pillX, pillY, pillW, pillH, Math.round(pillH / 2));
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
     },
 
     async renderDexShowcasePoster() {
@@ -5689,7 +6502,7 @@ Object.assign(PCApp, {
       ctx.fillStyle = '#FFFFFF'; this.pcRoundRectPath(ctx, pad, 24, W - pad * 2, 114, 24); ctx.fill();
       ctx.lineWidth = 4; ctx.strokeStyle = '#272228'; ctx.stroke();
 
-      const owned = s.slots.filter(x => x.qty > 0).length, realCnt = s.slots.filter(x => Boolean(x.realImg)).length;
+      const owned = s.slots.filter(x => x.qty > 0).length, realCnt = s.slots.filter(x => this.hasSlotImg(x, 'realImg')).length;
       const pct = Math.round((owned / Math.max(1, s.slots.length)) * 100);
       ctx.fillStyle = '#272228'; ctx.font = '900 32px "Zen Maru Gothic", sans-serif'; ctx.textBaseline = 'middle';
       ctx.fillText(`🃏 ${s.title}`, pad + 24, 58);
@@ -5697,7 +6510,10 @@ Object.assign(PCApp, {
       ctx.fillText(`✨ 已收集 ${owned}/${s.slots.length} (${pct}%)  ·  📸 高清真卡 ${realCnt} 張`, pad + 24, 102);
 
       let dimCanvas = null, dimCtx = null;
-      const imgs = await Promise.all(s.slots.map(sl => this.loadImgAsync(sl.realImg || sl.sampleImg)));
+      const imgs = await Promise.all(s.slots.map(async sl => {
+        const src = (await this.loadSlotImageFromDbOrMem(s, sl, 'realImg')) || (await this.loadSlotImageFromDbOrMem(s, sl, 'sampleImg'));
+        return this.loadImgAsync(src);
+      }));
       s.slots.forEach((sl, i) => {
         const r = Math.floor(i / cols), c = i % cols;
         const x = pad + c * (cardW + gap), y = headerH + r * (cardH + gap);
@@ -5729,6 +6545,9 @@ Object.assign(PCApp, {
         ctx.fillStyle = '#FFFFFF'; ctx.font = '900 14px sans-serif'; ctx.textAlign = 'center';
         ctx.fillText(`#${sl.idx}`, x + Math.max(24, Math.round(cardW * 0.17)), y + 13);
         if (!unlocked && this.posterCfg.dimMissing) { ctx.font = `${cols === 6 ? 26 : 38}px sans-serif`; ctx.fillText('🔒', x + cardW / 2, y + cardH / 2); }
+        if (this.posterCfg.showLabels) {
+          this.drawCanvasSlotLabelPill(ctx, sl, x, y, cardW, y + cardH - (cols === 6 ? 6 : 10), cols);
+        }
         ctx.textAlign = 'left'; ctx.restore();
 
         ctx.lineWidth = unlocked ? 4 : 2;
@@ -5778,22 +6597,27 @@ Object.assign(PCApp, {
       try {
         const entries = [];
         for (const sl of s.slots) {
-          const src = includeSamples ? (sl.realImg || sl.sampleImg) : sl.realImg;
+          const hasReal = this.hasSlotImg(sl, 'realImg');
+          const src = includeSamples
+            ? ((await this.loadSlotImageFromDbOrMem(s, sl, 'realImg')) || (await this.loadSlotImageFromDbOrMem(s, sl, 'sampleImg')))
+            : (await this.loadSlotImageFromDbOrMem(s, sl, 'realImg'));
           const num = String(sl.idx).padStart(3, '0'), mName = this.safeFileName(sl.member), vName = this.safeFileName(sl.variant || 'var');
           if (src) {
             const frontRad = typeof sl.radiusPct === 'number' ? sl.radiusPct : 6;
             const b = await this.dataUrlToPngBlob(src, frontRad);
-            if (b) entries.push({ name: `${num}_${mName}_${vName}_${sl.realImg ? 'real' : 'sample'}.png`, bytes: new Uint8Array(await b.arrayBuffer()) });
+            if (b) entries.push({ name: `${num}_${mName}_${vName}_${hasReal ? 'real' : 'sample'}.png`, bytes: new Uint8Array(await b.arrayBuffer()) });
           }
-          if (sl.realBackImg) {
+          const backSrc = await this.loadSlotImageFromDbOrMem(s, sl, 'realBackImg');
+          if (backSrc) {
             const backRad = typeof sl.backRadiusPct === 'number' ? sl.backRadiusPct : (typeof s.backRadiusPct === 'number' ? s.backRadiusPct : 6);
-            const bb = await this.dataUrlToPngBlob(sl.realBackImg, backRad);
+            const bb = await this.dataUrlToPngBlob(backSrc, backRad);
             if (bb) entries.push({ name: `${num}_${mName}_${vName}_back.png`, bytes: new Uint8Array(await bb.arrayBuffer()) });
           }
         }
-        if (includeSamples && s.backImage) {
+        const seriesBackSrc = includeSamples ? await this.loadSlotImageFromDbOrMem(s, null, 'backImage') : '';
+        if (seriesBackSrc) {
           const sbRad = typeof s.backRadiusPct === 'number' ? s.backRadiusPct : 6;
-          const sb = await this.dataUrlToPngBlob(s.backImage, sbRad);
+          const sb = await this.dataUrlToPngBlob(seriesBackSrc, sbRad);
           if (sb) entries.push({ name: '000_共用卡背.png', bytes: new Uint8Array(await sb.arrayBuffer()) });
         }
         if (entries.length === 0) return alert(includeSamples ? '尚未有任何圖片可打包！' : '尚未掃描任何高清實物真卡！');
@@ -5840,6 +6664,8 @@ Object.assign(PCApp, {
       setB('pcTradeCols6', this.tradeCfg.cols === 6, 'flex-1 px-2.5');
       const onlyMarkedCb = document.getElementById('pcTradeOnlyMarkedCb');
       if (onlyMarkedCb) onlyMarkedCb.checked = Boolean(this.tradeCfg.onlyMarked);
+      const showLblCb = document.getElementById('pcTradeShowLabelsCb');
+      if (showLblCb) showLblCb.checked = Boolean(this.tradeCfg.showLabels);
     },
 
     async renderTradeSheetCanvas() {
@@ -5901,7 +6727,10 @@ Object.assign(PCApp, {
         ctx.fillText('取消精簡版勾選即可顯示全部圖鑑格', W / 2, headerH + gridH / 2 + 24);
         ctx.textAlign = 'left';
       } else {
-        const imgs = await Promise.all(displaySlots.map(sl => this.loadImgAsync(sl.realImg || sl.sampleImg)));
+        const imgs = await Promise.all(displaySlots.map(async sl => {
+          const src = (await this.loadSlotImageFromDbOrMem(s, sl, 'realImg')) || (await this.loadSlotImageFromDbOrMem(s, sl, 'sampleImg'));
+          return this.loadImgAsync(src);
+        }));
         displaySlots.forEach((sl, i) => {
           const r = Math.floor(i / cols), c = i % cols;
           const x = pad + c * (cardW + gap), y = headerH + r * (cardH + gap);
@@ -5921,14 +6750,25 @@ Object.assign(PCApp, {
 
           if (isGive || isSeek) {
             const stampH = Math.max(36, Math.round(cardH * 0.22)), stampY = y + cardH - stampH;
+            if (this.tradeCfg.showLabels) {
+              this.drawCanvasSlotLabelPill(ctx, sl, x, y, cardW, stampY - (cols === 6 ? 4 : 6), cols);
+            }
             ctx.fillStyle = isGive ? 'rgba(5,150,105,0.92)' : 'rgba(225,29,72,0.92)';
             ctx.fillRect(x, stampY, cardW, stampH);
             ctx.fillStyle = '#FFFFFF'; ctx.font = `900 ${cols === 6 ? 26 : 38}px "Zen Maru Gothic", sans-serif`;
             const extra = sl.qty - 1;
             ctx.fillText(isGive ? (extra > 1 ? `譲 ×${extra}` : '譲') : '求', x + cardW / 2, stampY + stampH / 2 + 2);
           } else if (sl.qty === 1) {
-            ctx.fillStyle = 'rgba(39,34,40,0.65)'; ctx.font = `900 ${cols === 6 ? 20 : 28}px sans-serif`;
-            ctx.fillText('済', x + cardW / 2, y + cardH - 22);
+            if (this.tradeCfg.showLabels) {
+              this.drawCanvasSlotLabelPill(ctx, sl, x, y, cardW, y + cardH - (cols === 6 ? 6 : 10), cols);
+              ctx.fillStyle = 'rgba(39,34,40,0.68)'; ctx.font = `900 ${cols === 6 ? 18 : 26}px sans-serif`;
+              ctx.fillText('済', x + cardW / 2, y + cardH - (cols === 6 ? 38 : 54));
+            } else {
+              ctx.fillStyle = 'rgba(39,34,40,0.65)'; ctx.font = `900 ${cols === 6 ? 20 : 28}px sans-serif`;
+              ctx.fillText('済', x + cardW / 2, y + cardH - 22);
+            }
+          } else if (this.tradeCfg.showLabels) {
+            this.drawCanvasSlotLabelPill(ctx, sl, x, y, cardW, y + cardH - (cols === 6 ? 6 : 10), cols);
           }
           ctx.textAlign = 'left'; ctx.restore();
 
@@ -6045,7 +6885,9 @@ Object.assign(PCApp, {
         if (!s) continue;
         let seriesDirty = false;
         if (s.backScanSrcImg) { addStr(s.backScanSrcImg); seriesDirty = true; }
+        else if (this.hasSeriesImg(s, 'backScanSrcImg')) { seriesDirty = true; }
         if (s.backRawRectImg) { addStr(s.backRawRectImg); seriesDirty = true; }
+        else if (this.hasSeriesImg(s, 'backRawRectImg')) { seriesDirty = true; }
         if (typeof s.backImage === 'string' && s.backImage.startsWith('data:image/png')) {
           addStr(s.backImage, 0.56); // ~75% of base64 raw bytes (~0.75 * 0.75)
           seriesDirty = true;
@@ -6055,12 +6897,10 @@ Object.assign(PCApp, {
         for (const sl of slots) {
           if (!sl) continue;
           let slotDirty = false;
-          if (sl.scanSrcImg) { addStr(sl.scanSrcImg); slotDirty = true; }
-          if (sl.scanSrcBackImg) { addStr(sl.scanSrcBackImg); slotDirty = true; }
-          if (sl.preAiRealImg) { addStr(sl.preAiRealImg); slotDirty = true; }
-          if (sl.preAiBackImg) { addStr(sl.preAiBackImg); slotDirty = true; }
-          if (sl.rawRectImg) { addStr(sl.rawRectImg); slotDirty = true; }
-          if (sl.rawRectBackImg) { addStr(sl.rawRectBackImg); slotDirty = true; }
+          for (const rf of ['scanSrcImg', 'scanSrcBackImg', 'preAiRealImg', 'preAiBackImg', 'rawRectImg', 'rawRectBackImg']) {
+            if (sl[rf]) { addStr(sl[rf]); slotDirty = true; }
+            else if (this.hasSlotImg(sl, rf)) { slotDirty = true; }
+          }
           if (typeof sl.realImg === 'string' && sl.realImg.startsWith('data:image/png')) {
             addStr(sl.realImg, 0.56);
             slotDirty = true;
@@ -6075,8 +6915,66 @@ Object.assign(PCApp, {
       return { bytes, count };
     },
 
+    async getRedundantCacheStatsAsync() {
+      const list = Array.isArray(this.state?.seriesList) ? this.state.seriesList : [];
+      const keysToRead = [];
+      for (const s of list) {
+        if (!s || !s._v2Split || !this.db?.objectStoreNames?.contains('slotBlobs')) continue;
+        for (const sf of ['backScanSrcImg', 'backRawRectImg', 'backImage']) {
+          if (this.hasSeriesImg(s, sf) && !s[sf]) keysToRead.push(this.seriesBlobKey(s.id, sf));
+        }
+        for (const sl of (Array.isArray(s.slots) ? s.slots : [])) {
+          if (!sl) continue;
+          for (const rf of ['scanSrcImg', 'scanSrcBackImg', 'preAiRealImg', 'preAiBackImg', 'rawRectImg', 'rawRectBackImg', 'realImg', 'realBackImg']) {
+            if (this.hasSlotImg(sl, rf) && !sl[rf]) keysToRead.push(this.slotBlobKey(s.id, sl.idx, rf));
+          }
+        }
+      }
+      const blobMap = keysToRead.length ? await this._readBlobKeys(keysToRead) : new Map();
+      let bytes = 0;
+      let count = 0;
+      const addStr = (str, ratio = 0.75) => {
+        if (typeof str === 'string' && str.length > 0) bytes += str.length * ratio;
+      };
+      for (const s of list) {
+        if (!s) continue;
+        let seriesDirty = false;
+        for (const sf of ['backScanSrcImg', 'backRawRectImg']) {
+          const v = s[sf] || blobMap.get(this.seriesBlobKey(s.id, sf));
+          if (v) { addStr(v); seriesDirty = true; }
+        }
+        const bImg = s.backImage || blobMap.get(this.seriesBlobKey(s.id, 'backImage'));
+        if (typeof bImg === 'string' && bImg.startsWith('data:image/png')) {
+          addStr(bImg, 0.56);
+          seriesDirty = true;
+        }
+        if (seriesDirty) count++;
+        for (const sl of (Array.isArray(s.slots) ? s.slots : [])) {
+          if (!sl) continue;
+          let slotDirty = false;
+          for (const rf of ['scanSrcImg', 'scanSrcBackImg', 'preAiRealImg', 'preAiBackImg', 'rawRectImg', 'rawRectBackImg']) {
+            const v = sl[rf] || blobMap.get(this.slotBlobKey(s.id, sl.idx, rf));
+            if (v) { addStr(v); slotDirty = true; }
+          }
+          const rImg = sl.realImg || blobMap.get(this.slotBlobKey(s.id, sl.idx, 'realImg'));
+          if (typeof rImg === 'string' && rImg.startsWith('data:image/png')) {
+            addStr(rImg, 0.56);
+            slotDirty = true;
+          }
+          const rbImg = sl.realBackImg || blobMap.get(this.slotBlobKey(s.id, sl.idx, 'realBackImg'));
+          if (typeof rbImg === 'string' && rbImg.startsWith('data:image/png')) {
+            addStr(rbImg, 0.56);
+            slotDirty = true;
+          }
+          if (slotDirty) count++;
+        }
+      }
+      return { bytes, count };
+    },
+
     async cleanRedundantCaches(opts = {}) {
-      const stats = this.getRedundantCacheStats();
+      const hasV2 = (this.state?.seriesList || []).some(s => s && s._v2Split);
+      const stats = hasV2 ? await this.getRedundantCacheStatsAsync() : this.getRedundantCacheStats();
       if (stats.count === 0) {
         if (!opts.silentConfirm && typeof window.showChekiToast === 'function') {
           window.showChekiToast('✨ 小卡圖鑑目前無可釋放嘅舊修圖暫存！');
@@ -6097,42 +6995,59 @@ Object.assign(PCApp, {
       for (const s of list) {
         if (!s) continue;
         let changed = false;
-        if (s.backScanSrcImg || s.backScanParams || s.backRawRectImg) {
-          delete s.backScanSrcImg;
+        const canBlob = Boolean(s._v2Split && this.db?.objectStoreNames?.contains('slotBlobs'));
+        const seriesCheckKeys = [];
+        if (canBlob) {
+          if (this.hasSeriesImg(s, 'backImage') && !s.backImage) seriesCheckKeys.push(this.seriesBlobKey(s.id, 'backImage'));
+          for (const sl of (Array.isArray(s.slots) ? s.slots : [])) {
+            if (!sl) continue;
+            if (this.hasSlotImg(sl, 'realImg') && !sl.realImg) seriesCheckKeys.push(this.slotBlobKey(s.id, sl.idx, 'realImg'));
+            if (this.hasSlotImg(sl, 'realBackImg') && !sl.realBackImg) seriesCheckKeys.push(this.slotBlobKey(s.id, sl.idx, 'realBackImg'));
+          }
+        }
+        const checkMap = seriesCheckKeys.length ? await this._readBlobKeys(seriesCheckKeys) : new Map();
+
+        if (this.hasSeriesImg(s, 'backScanSrcImg') || s.backScanParams || this.hasSeriesImg(s, 'backRawRectImg')) {
+          this.setSeriesImgField(s, 'backScanSrcImg', '');
+          this.setSeriesImgField(s, 'backRawRectImg', '');
           delete s.backScanParams;
-          delete s.backRawRectImg;
           changed = true;
         }
-        if (typeof s.backImage === 'string' && s.backImage.startsWith('data:image/png')) {
-          s.backImage = await this.dataUrlToCompactJpeg(s.backImage, 0.90);
+        const curBack = s.backImage || checkMap.get(this.seriesBlobKey(s.id, 'backImage'));
+        if (typeof curBack === 'string' && curBack.startsWith('data:image/png')) {
+          this.setSeriesImgField(s, 'backImage', await this.dataUrlToCompactJpeg(curBack, 0.90));
           changed = true;
         }
         const slots = Array.isArray(s.slots) ? s.slots : [];
         for (const sl of slots) {
           if (!sl) continue;
           let slChanged = false;
-          if (sl.scanSrcImg || sl.scanParams || sl.scanSyncedLen) {
-            delete sl.scanSrcImg;
+          if (this.hasSlotImg(sl, 'scanSrcImg') || sl.scanParams || sl.scanSyncedLen) {
+            this.setSlotImgField(sl, 'scanSrcImg', '');
             delete sl.scanParams;
             delete sl.scanSyncedLen;
             slChanged = true;
           }
-          if (sl.scanSrcBackImg || sl.scanBackParams || sl.scanBackSyncedLen) {
-            delete sl.scanSrcBackImg;
+          if (this.hasSlotImg(sl, 'scanSrcBackImg') || sl.scanBackParams || sl.scanBackSyncedLen) {
+            this.setSlotImgField(sl, 'scanSrcBackImg', '');
             delete sl.scanBackParams;
             delete sl.scanBackSyncedLen;
             slChanged = true;
           }
-          if (sl.preAiRealImg) { delete sl.preAiRealImg; slChanged = true; }
-          if (sl.preAiBackImg) { delete sl.preAiBackImg; slChanged = true; }
-          if (sl.rawRectImg) { delete sl.rawRectImg; slChanged = true; }
-          if (sl.rawRectBackImg) { delete sl.rawRectBackImg; slChanged = true; }
-          if (typeof sl.realImg === 'string' && sl.realImg.startsWith('data:image/png')) {
-            sl.realImg = await this.dataUrlToCompactJpeg(sl.realImg, 0.90);
+          for (const rf of ['preAiRealImg', 'preAiBackImg', 'rawRectImg', 'rawRectBackImg']) {
+            if (this.hasSlotImg(sl, rf)) {
+              this.setSlotImgField(sl, rf, '');
+              slChanged = true;
+            }
+          }
+          const curReal = sl.realImg || checkMap.get(this.slotBlobKey(s.id, sl.idx, 'realImg'));
+          if (typeof curReal === 'string' && curReal.startsWith('data:image/png')) {
+            this.setSlotImgField(sl, 'realImg', await this.dataUrlToCompactJpeg(curReal, 0.90));
             slChanged = true;
           }
-          if (typeof sl.realBackImg === 'string' && sl.realBackImg.startsWith('data:image/png')) {
-            sl.realBackImg = await this.dataUrlToCompactJpeg(sl.realBackImg, 0.90);
+          const curRealBack = sl.realBackImg || checkMap.get(this.slotBlobKey(s.id, sl.idx, 'realBackImg'));
+          if (typeof curRealBack === 'string' && curRealBack.startsWith('data:image/png')) {
+            this.setSlotImgField(sl, 'realBackImg', await this.dataUrlToCompactJpeg(curRealBack, 0.90));
             slChanged = true;
           }
           if (slChanged) { cleanedSlots++; changed = true; }
@@ -6153,20 +7068,9 @@ Object.assign(PCApp, {
       return { cleanedSeries, cleanedSlots, bytes: stats.bytes };
     },
 
-    openPcBackupModal() {
-      this.setPcCloudProgressUI(false);
-      const totalSeries = this.state.seriesList.length;
-      const totalOwned = this.state.seriesList.reduce((acc, s) => acc + s.slots.filter(x => x.qty > 0).length, 0);
-      const totalReal = this.state.seriesList.reduce((acc, s) => acc + s.slots.filter(x => Boolean(x.realImg)).length, 0);
-      const lastCloud = localStorage.getItem('pc_last_cloud_sync') || localStorage.getItem('cheki_last_cloud_sync');
-      const stEl = document.getElementById('pcBackupStatusText');
-      if (stEl) {
-        stEl.textContent = `目前共 ${totalSeries} 套圖鑑（已點亮 ${totalOwned} 張 · 掃描真卡 ${totalReal} 張）` +
-          (lastCloud ? ` · 上次雲端同步：${lastCloud.replace('T', ' ').slice(0, 16)}` : '');
-      }
+    _applyCacheStatsToBackupUI(cStats) {
       const cleanBtn = document.getElementById('pcCleanCacheBtn');
       const advBadge = document.getElementById('pcBackupAdvBadge');
-      const cStats = (cleanBtn || advBadge) ? this.getRedundantCacheStats() : { count: 0, bytes: 0 };
       const hasCacheHint = cStats.count > 0 && cStats.bytes > 100000;
       const cacheMb = hasCacheHint ? (cStats.bytes / (1024 * 1024)).toFixed(1) : '0.0';
       if (cleanBtn) {
@@ -6186,6 +7090,32 @@ Object.assign(PCApp, {
           advBadge.textContent = '';
         }
       }
+    },
+
+    openPcBackupModal() {
+      this.setPcCloudProgressUI(false);
+      const totalSeries = this.state.seriesList.length;
+      const totalOwned = this.state.seriesList.reduce((acc, s) => acc + s.slots.filter(x => x.qty > 0).length, 0);
+      const totalReal = this.state.seriesList.reduce((acc, s) => acc + s.slots.filter(x => this.hasSlotImg(x, 'realImg')).length, 0);
+      const lastCloud = localStorage.getItem('pc_last_cloud_sync') || localStorage.getItem('cheki_last_cloud_sync');
+      const stEl = document.getElementById('pcBackupStatusText');
+      if (stEl) {
+        stEl.textContent = `目前共 ${totalSeries} 套圖鑑（已點亮 ${totalOwned} 張 · 掃描真卡 ${totalReal} 張）` +
+          (lastCloud ? ` · 上次雲端同步：${lastCloud.replace('T', ' ').slice(0, 16)}` : '');
+      }
+      const cleanBtn = document.getElementById('pcCleanCacheBtn');
+      const advBadge = document.getElementById('pcBackupAdvBadge');
+      const cStats = (cleanBtn || advBadge) ? this.getRedundantCacheStats() : { count: 0, bytes: 0 };
+      this._applyCacheStatsToBackupUI(cStats);
+      const hasV2 = this.state.seriesList.some(s => s && s._v2Split);
+      if (hasV2 && (cleanBtn || advBadge) && this.db?.objectStoreNames?.contains('slotBlobs')) {
+        this.getRedundantCacheStatsAsync().then(asyncStats => {
+          const modal = document.getElementById('pcBackupModal');
+          if (modal && !modal.classList.contains('hidden')) {
+            this._applyCacheStatsToBackupUI(asyncStats);
+          }
+        }).catch(() => {});
+      }
       const authBtn = document.getElementById('pcBackupAuthBtn');
       if (authBtn) {
         const cid = typeof getSavedGoogleClientId === 'function' ? getSavedGoogleClientId() : '';
@@ -6202,7 +7132,7 @@ Object.assign(PCApp, {
       if (typeof loadGoogleGisSdk === 'function') loadGoogleGisSdk().catch(() => {});
     },
 
-    exportPhotocardJson() {
+    async exportPhotocardJson() {
       const list = this.state.seriesList || [];
       const chunks = [
         '{"type":"ChekiPocket_PhotocardDex","version":2,"exportedAt":',
@@ -6211,7 +7141,8 @@ Object.assign(PCApp, {
       ];
       for (let i = 0; i < list.length; i++) {
         if (i > 0) chunks.push(',');
-        chunks.push(JSON.stringify(list[i]));
+        const fullSeries = await this.buildFullSeriesForExport(list[i]);
+        chunks.push(JSON.stringify(fullSeries));
       }
       chunks.push(']}');
       const blob = new Blob(chunks, { type: 'application/json;charset=utf-8' });
@@ -6381,16 +7312,17 @@ Object.assign(PCApp, {
       const uploadQueue = [];
       const currentIds = new Set();
 
-      list.forEach(s => {
-        if (!s || !s.id) return;
+      for (const s of list) {
+        if (!s || !s.id) continue;
         const sid = String(s.id);
         currentIds.add(sid);
-        const curSig = this.getSeriesSyncSig(s);
+        const fullSeries = await this.buildFullSeriesForExport(s);
+        const curSig = this.getSeriesSyncSig(fullSeries);
         const remote = remotePcMap.get(sid);
         if (!remote || remote.sig !== curSig) {
-          uploadQueue.push({ series: s, sid, curSig, existingFileId: remote ? remote.fileId : null });
+          uploadQueue.push({ series: fullSeries, sid, curSig, existingFileId: remote ? remote.fileId : null });
         }
-      });
+      }
 
       const skipped = list.length - uploadQueue.length;
       let uploaded = 0;
@@ -6441,7 +7373,12 @@ Object.assign(PCApp, {
         const sid = String((f.appProperties && f.appProperties.seriesId) || f.name.slice(10, -5));
         const remoteSig = (f.appProperties && f.appProperties.sig) || '';
         const local = localMap.get(sid);
-        if (local && remoteSig && this.getSeriesSyncSig(local) === remoteSig) {
+        let matches = false;
+        if (local && remoteSig) {
+          const localFull = local._v2Split ? await this.buildFullSeriesForExport(local) : local;
+          matches = this.getSeriesSyncSig(localFull) === remoteSig;
+        }
+        if (matches) {
           cloudIds.add(sid);
           reused++;
         } else {

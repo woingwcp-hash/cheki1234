@@ -221,6 +221,9 @@
       'pc.searchPlaceholder': '🔍 跨系列搜尋成員／款式...',
       'pc.tradeOnlyMarked': '🎯 只顯示有「譲／求」嘅小卡（精簡版）',
       'pc.tradeDefaultNote': '面交 / 郵寄交換歡迎 DM ✨',
+      'pc.showLabels': '🏷️ 顯示成員名稱與款式',
+      'pc.saveAndScanNext': '⏭️ 儲存並掃下一張',
+      'pc.renameGroupTitle': '✏️ 修改橫排成員名稱',
 
       'showcase.modalTitle': 'No.1 最愛應援 · ONLY ONE',
       'showcase.countLabel': '至今已累積收藏',
@@ -454,6 +457,9 @@
       'pc.searchPlaceholder': '🔍 全シリーズからメンバー・柄を検索...',
       'pc.tradeOnlyMarked': '🎯 「譲／求」のカードのみ表示（コンパクト版）',
       'pc.tradeDefaultNote': '手渡し / 郵送での交換歓迎、DMください ✨',
+      'pc.showLabels': '🏷️ メンバー名と種類を表示',
+      'pc.saveAndScanNext': '⏭️ 保存して次をスキャン',
+      'pc.renameGroupTitle': '✏️ メンバー名を編集',
 
       'showcase.modalTitle': 'No.1 最推し · ONLY ONE',
       'showcase.countLabel': 'これまでに集めた枚数',
@@ -687,6 +693,9 @@
       'pc.searchPlaceholder': '🔍 Search members or cards across series...',
       'pc.tradeOnlyMarked': '🎯 Show only "Trade / Want" cards (compact)',
       'pc.tradeDefaultNote': 'In-person or mail trades welcome — DM ✨',
+      'pc.showLabels': '🏷️ Show member names & variants',
+      'pc.saveAndScanNext': '⏭️ Save & scan next',
+      'pc.renameGroupTitle': '✏️ Rename row member',
 
       'showcase.modalTitle': 'No.1 Favorite · ONLY ONE',
       'showcase.countLabel': 'Total Collected So Far',

@@ -1,5 +1,5 @@
 /* ChekiPocket Offline Service Worker (GitHub Pages & Localhost compatible) */
-const CACHE_NAME = 'chekipocket-offline-v10';
+const CACHE_NAME = 'chekipocket-offline-v11';
 
 const PRECACHE_URLS = [
   './',

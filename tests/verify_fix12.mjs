@@ -176,17 +176,27 @@ const sandbox = {
           result: {
             objectStoreNames: { contains: () => true },
             close() {},
-            transaction: () => ({
-              objectStore: () => ({
-                getAll: () => { const r = {}; Promise.resolve().then(() => r.onsuccess?.({ target: { result: [] } })); return r; },
-                get: () => { const r = {}; Promise.resolve().then(() => r.onsuccess?.({ target: { result: null } })); return r; },
-                put: () => ({}),
-                delete: () => ({}),
-              }),
-              oncomplete: null,
-              onerror: null,
-              onabort: null,
-            }),
+            transaction: () => {
+              const tx = {
+                objectStore: () => ({
+                  getAll: () => {
+                    const r = {};
+                    Promise.resolve().then(() => {
+                      r.onsuccess?.({ target: { result: [] } });
+                      Promise.resolve().then(() => tx.oncomplete?.());
+                    });
+                    return r;
+                  },
+                  get: () => { const r = {}; Promise.resolve().then(() => r.onsuccess?.({ target: { result: null } })); return r; },
+                  put: () => ({}),
+                  delete: () => ({}),
+                }),
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+              };
+              return tx;
+            },
           },
         },
       }));
