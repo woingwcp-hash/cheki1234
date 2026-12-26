@@ -21,6 +21,9 @@ window.PCApp = {
     openSlotIdx: -1,
     detailSide: 'front', // 'front' | 'back'
     detailExportOpen: false,
+    quickCountMode: false,
+    searchQuery: '',
+    dexToolsOpen: false,
     lastChekiTab: 'desk'
   },
 
@@ -82,6 +85,123 @@ window.PCApp = {
       im.onerror = () => resolve(null);
       im.src = src;
     });
+  },
+
+  tr(key, fallback) {
+    if (typeof window.t !== 'function') return fallback;
+    const v = window.t(key);
+    return (v && v !== key) ? v : fallback;
+  },
+
+  // 輕量圖鑑縮圖快取（上限 250 筆，汰換或刪系列時自動釋放 blob URL）
+  _slotThumbCache: new Map(),
+  _slotThumbPending: new Set(),
+  _slotThumbMaxEntries: 250,
+
+  makeSlotThumbKey(seriesId, slotIdx, side, imgSrc) {
+    if (!imgSrc || typeof imgSrc !== 'string') return '';
+    const sId = String(seriesId || 's').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const len = imgSrc.length;
+    const head = imgSrc.slice(32, 56).replace(/[^a-zA-Z0-9]/g, '');
+    const tail = imgSrc.slice(-24).replace(/[^a-zA-Z0-9]/g, '');
+    return `${sId}_${slotIdx}_${side}_${len}_${head}_${tail}`;
+  },
+
+  _evictThumbIfNeeded() {
+    while (this._slotThumbCache.size > this._slotThumbMaxEntries) {
+      const oldestKey = this._slotThumbCache.keys().next().value;
+      const entry = this._slotThumbCache.get(oldestKey);
+      this._slotThumbCache.delete(oldestKey);
+      if (entry?.url && entry.url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(entry.url); } catch (_) {}
+      }
+    }
+  },
+
+  evictSeriesThumbCache(seriesId) {
+    const targetId = String(seriesId ?? '');
+    if (!targetId) return;
+    for (const [k, entry] of this._slotThumbCache.entries()) {
+      if (entry?.seriesId === targetId) {
+        this._slotThumbCache.delete(k);
+        if (entry.url && entry.url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          try { URL.revokeObjectURL(entry.url); } catch (_) {}
+        }
+      }
+    }
+  },
+
+  getSlotThumbSrc(imgSrc, key, seriesId) {
+    if (!imgSrc || !key) return imgSrc || '';
+    if (typeof imgSrc !== 'string' || !imgSrc.startsWith('data:image/') || imgSrc.length <= 45000) {
+      return imgSrc;
+    }
+    const cached = this._slotThumbCache.get(key);
+    if (cached?.url) {
+      this._slotThumbCache.delete(key);
+      this._slotThumbCache.set(key, cached);
+      return cached.url;
+    }
+    const canThumb = (
+      typeof Image !== 'undefined' &&
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function' &&
+      typeof document !== 'undefined' &&
+      typeof document.createElement === 'function'
+    );
+    if (!canThumb) return imgSrc;
+    if (!this._slotThumbPending.has(key)) {
+      this._slotThumbPending.add(key);
+      const sId = String(seriesId ?? '');
+      const im = new Image();
+      im.onload = () => {
+        let queuedBlob = false;
+        try {
+          const nw = im.naturalWidth || im.width || 0;
+          const nh = im.naturalHeight || im.height || 0;
+          if (!nw || !nh) return;
+          const targetW = Math.min(240, nw);
+          const targetH = Math.max(1, Math.round((nh * targetW) / nw));
+          const c = document.createElement('canvas');
+          c.width = targetW;
+          c.height = targetH;
+          const ctx = c.getContext?.('2d');
+          if (!ctx || typeof c.toBlob !== 'function') return;
+          ctx.fillStyle = '#18181b';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(im, 0, 0, targetW, targetH);
+          queuedBlob = true;
+          c.toBlob((blob) => {
+            this._slotThumbPending.delete(key);
+            if (!blob) return;
+            if (sId && Array.isArray(this.state?.seriesList) && !this.state.seriesList.some(x => String(x.id) === sId)) {
+              return;
+            }
+            const blobUrl = URL.createObjectURL(blob);
+            const prev = this._slotThumbCache.get(key);
+            if (prev?.url && prev.url !== blobUrl && prev.url.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
+              try { URL.revokeObjectURL(prev.url); } catch (_) {}
+            }
+            this._slotThumbCache.delete(key);
+            this._slotThumbCache.set(key, { url: blobUrl, seriesId: sId });
+            this._evictThumbIfNeeded();
+            const dexRoot = document.getElementById?.('pcDexRoot');
+            if (dexRoot && typeof dexRoot.querySelectorAll === 'function') {
+              dexRoot.querySelectorAll(`img[data-pc-thumb-key="${key}"]`).forEach(el => {
+                if (el && el.getAttribute?.('src') !== blobUrl) el.src = blobUrl;
+              });
+            }
+          }, 'image/jpeg', 0.8);
+        } finally {
+          if (!queuedBlob) this._slotThumbPending.delete(key);
+        }
+      };
+      im.onerror = () => {
+        this._slotThumbPending.delete(key);
+      };
+      im.src = imgSrc;
+    }
+    return imgSrc;
   },
 
   triggerBlobDownload(blob, filename) {
@@ -290,6 +410,7 @@ window.PCApp = {
           if (settled) return;
           settled = true;
           const targetId = String(seriesId);
+          this.evictSeriesThumbCache(targetId);
           this.state.seriesList = this.state.seriesList.filter(x => String(x.id) !== targetId);
           if (!this.state.seriesList.some(x => x.id === this.state.activeSeriesId)) {
             this.state.activeSeriesId = this.state.seriesList[0]?.id || '';
@@ -434,6 +555,133 @@ window.PCApp = {
         color: #BE123C !important;
       }
 
+      /* 快速點數模式、收折工具列與跨系列搜尋樣式 */
+      #pcDexRoot .pc-quick-count-btn-active {
+        background-color: #FBBF24 !important;
+        color: #18181B !important;
+        box-shadow: 0 0 0 2px #F59E0B, 2px 2px 0px #18181B;
+      }
+      #pcQuickCountBanner {
+        background-color: #FEF3C7;
+        border-color: #18181B;
+        color: #78350F;
+      }
+      #pcDexRoot .pc-qc-slot-card {
+        box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.85), 0 2px 4px rgba(0, 0, 0, 0.12);
+      }
+      #pcDexRoot .pc-qc-pill {
+        position: absolute;
+        z-index: 5;
+        width: 24px;
+        height: 24px;
+        border-radius: 9999px;
+        border: 1.5px solid #18181B;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+        font-weight: 900;
+        line-height: 1;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+        cursor: pointer;
+        padding: 0;
+      }
+      #pcDexRoot .pc-qc-pill:active { transform: scale(0.9); }
+      #pcDexRoot .pc-qc-inspect-pill {
+        top: 4px;
+        right: 4px;
+        background-color: rgba(255, 255, 255, 0.94);
+        color: #18181B;
+      }
+      #pcDexRoot .pc-qc-minus-pill {
+        bottom: 4px;
+        right: 4px;
+        background-color: #FB7185;
+        color: #FFFFFF;
+      }
+      #pcDexRoot .pc-cross-search-input {
+        padding: 7px 32px 7px 10px;
+        outline: none;
+        box-sizing: border-box;
+      }
+      #pcDexRoot .pc-cross-search-input:focus {
+        border-color: #4F46E5;
+        box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25);
+      }
+      #pcDexRoot .pc-cross-search-input::-webkit-search-cancel-button,
+      #pcDexRoot .pc-cross-search-input::-webkit-search-decoration {
+        -webkit-appearance: none;
+        appearance: none;
+        display: none;
+      }
+      #pcDexRoot .pc-cross-search-clear {
+        position: absolute;
+        right: 6px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 22px;
+        height: 22px;
+        border-radius: 9999px;
+        background-color: #E4E4E7;
+        color: #3F3F46;
+        border: none;
+        font-size: 11px;
+        font-weight: 900;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      #pcDexRoot .pc-cross-search-clear.hidden { display: none; }
+      #pcCrossSearchResults {
+        border: 2px solid #18181B;
+        border-radius: 12px;
+        background-color: #FFFFFF;
+        overflow: hidden;
+      }
+      #pcCrossSearchResults.hidden { display: none; }
+      #pcCrossSearchResults .pc-search-summary {
+        background-color: #EEF2FF;
+        border-bottom: 1px solid #C7D2FE;
+        color: #312E81;
+      }
+      #pcCrossSearchResults .pc-search-list {
+        max-height: 210px;
+        overflow-y: auto;
+      }
+      #pcCrossSearchResults .pc-search-result-row {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px;
+        border: 0;
+        border-bottom: 1px solid #E4E4E7;
+        background-color: #FFFFFF;
+        text-align: left;
+        cursor: pointer;
+      }
+      #pcCrossSearchResults .pc-search-result-row:last-child { border-bottom: 0; }
+      #pcCrossSearchResults .pc-search-result-row:hover { background-color: #EEF2FF; }
+      #pcCrossSearchResults .pc-search-thumb {
+        width: 28px;
+        height: 38px;
+        border-radius: 5px;
+        overflow: hidden;
+        flex-shrink: 0;
+        background-color: #18181B;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid #D4D4D8;
+      }
+      #pcDexToolsDetails > summary { cursor: pointer; user-select: none; }
+      #pcDexToolsDetails[open] .pc-dex-tools-body {
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px dashed #CBD5E1;
+      }
+
       .pc-side-dot { width: 6px; height: 6px; border-radius: 9999px; display: inline-block; flex-shrink: 0; }
       details.pc-slot-more-details > summary { list-style: none; }
       details.pc-slot-more-details > summary::-webkit-details-marker { display: none; }
@@ -547,6 +795,141 @@ window.PCApp = {
       body[data-dark="true"] #pcAiRemasterModal button.bg-sky-200,
       body[data-dark="true"] #pcAiRemasterModal button.bg-amber-300,
       body[data-dark="true"] #pcAiRemasterModal button.bg-pink-100 { color: #18181B !important; }
+
+      /* 主圖鑑新工具列、跨系列搜尋與快速點數橫幅深色模式 */
+      body[data-dark="true"] #pcDexRoot #pcDexToolsDetails {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #E2E8F0 !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcDexToolsDetails > summary { color: #E2E8F0 !important; }
+      body[data-dark="true"] #pcDexRoot #pcDexToolsDetails[open] .pc-dex-tools-body { border-top-color: #334155 !important; }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchInput {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchInput::placeholder { color: #64748B !important; }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchClearBtn {
+        background-color: #334155 !important;
+        color: #E2E8F0 !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults .pc-search-summary {
+        background-color: rgba(79, 70, 229, 0.22) !important;
+        border-bottom-color: #475569 !important;
+        color: #C7D2FE !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults .pc-search-result-row {
+        background-color: #0F172A !important;
+        border-bottom-color: #334155 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults .pc-search-result-row:hover {
+        background-color: #1E293B !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults .pc-search-thumb {
+        border-color: #475569 !important;
+        background-color: #1E293B !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults .text-zinc-900 { color: #F8FAFC !important; }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults .text-zinc-500 { color: #94A3B8 !important; }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults .border-zinc-200 { border-color: #334155 !important; }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults span.bg-zinc-200 {
+        background-color: #334155 !important;
+        color: #CBD5E1 !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcCrossSearchResults span.bg-emerald-200 {
+        color: #064E3B !important;
+      }
+      body[data-dark="true"] #pcDexRoot #pcQuickCountBanner {
+        background-color: #3B2808 !important;
+        border-color: #F59E0B !important;
+        color: #FDE68A !important;
+      }
+      body[data-dark="true"] #pcDexRoot .pc-quick-count-btn-active {
+        background-color: #FBBF24 !important;
+        border-color: #F59E0B !important;
+        color: #18181B !important;
+      }
+
+      /* 其餘全部小卡圖鑑視窗統一深色模式（Slate 配色對齊 #pcSlotModalBody / #pcAiRemasterModal） */
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) > div {
+        background-color: #1E293B !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+        box-shadow: 3px 3px 0px #020617 !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .border-cheki-dark {
+        border-color: #475569 !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.border-zinc-100, .border-zinc-200, .border-zinc-300, .border-sky-200) {
+        border-color: #334155 !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(div.bg-white, div.bg-sky-50, div[class*="bg-sky-50/"], div[class*="bg-amber-50/"], details.pc-ai-collapse, #pcSliceAdvancedDetails, #pcScanModeDetails, #pcScanAdvancedSliders, #pcBackupAdvancedDetails) {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) details.pc-ai-collapse div.bg-white {
+        background-color: #1E293B !important;
+        border-color: #475569 !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(input[type="text"], input[type="number"], textarea, select) {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(input[type="text"], input[type="number"], textarea)::placeholder {
+        color: #64748B !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-zinc-900, .text-zinc-800, .text-zinc-700, details.pc-ai-collapse > summary) {
+        color: #E2E8F0 !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-zinc-600, .text-zinc-500, .text-zinc-400) {
+        color: #94A3B8 !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-indigo-700, .text-indigo-600) { color: #A5B4FC !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-blue-700 { color: #93C5FD !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(.text-amber-700, .text-amber-600) { color: #FCD34D !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-teal-600 { color: #5EEAD4 !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-sky-600 { color: #7DD3FC !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-pink-600 { color: #F9A8D4 !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) .text-emerald-600 { color: #6EE7B7 !important; }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(button.bg-zinc-50, button.bg-zinc-100, button.bg-white) {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #E2E8F0 !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(button.bg-zinc-50, button.bg-zinc-100, button.bg-white):hover {
+        background-color: #334155 !important;
+      }
+      body[data-dark="true"] #pcBackupModal button.bg-sky-50 {
+        background-color: #0F172A !important;
+        border-color: #60A5FA !important;
+        color: #BFDBFE !important;
+      }
+      body[data-dark="true"] #pcBackupModal #pcBackupAdvBadge {
+        background-color: rgba(16, 185, 129, 0.22) !important;
+        border-color: #34D399 !important;
+        color: #A7F3D0 !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) :is(button.bg-sky-100, button.bg-sky-200, button.bg-sky-300, button.bg-sky-400, button.bg-amber-100, button.bg-amber-200, button.bg-amber-300, button.bg-emerald-100, button.bg-emerald-200, button.bg-emerald-300, button.bg-emerald-400, button.bg-pink-100, button.bg-pink-200, button.bg-rose-100) {
+        color: #18181B !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) button.bg-rose-100.text-rose-800 {
+        color: #881337 !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) button.bg-emerald-100.text-emerald-950 {
+        color: #064E3B !important;
+      }
+      body[data-dark="true"] :is(#pcCreateModal, #pcEditSeriesModal, #pcSlicerModal, #pcScanModal, #pcDownloadCenterModal, #pcTradeModal, #pcBackupModal) button.bg-indigo-600 {
+        color: #FFFFFF !important;
+      }
 
       @media (max-width: 480px) {
         header button#topPcModeSwitchBtn { height: 32px !important; padding: 0 8px !important; font-size: 11px !important; border-radius: 12px !important; }
@@ -984,6 +1367,164 @@ window.PCApp = {
   },
 
   // --------------------------------------------------------------------------
+  // 快速點數模式與跨系列搜尋
+  // --------------------------------------------------------------------------
+  toggleQuickCountMode() {
+    this.state.quickCountMode = !this.state.quickCountMode;
+    if (typeof window.triggerHaptic === 'function') window.triggerHaptic(this.state.quickCountMode ? 12 : 8);
+    if (typeof window.showChekiToast === 'function') {
+      window.showChekiToast(
+        this.state.quickCountMode
+          ? '⚡ 已開啟快速點數模式：點卡格 +1、點「－」減 1、點「🔍」看詳情'
+          : '已退出快速點數模式',
+        2200
+      );
+    }
+    this.renderDex();
+  },
+
+  async quickAdjustSlotQty(slotIdx, delta) {
+    const s = this.getActiveSeries();
+    const slot = s?.slots.find(x => x.idx === slotIdx);
+    if (!s || !slot) return;
+    const prev = slot.qty || 0;
+    const next = Math.max(0, prev + delta);
+    if (next === prev) return;
+    slot.qty = next;
+    const justUnlocked = prev === 0 && next > 0;
+    if (justUnlocked) {
+      slot.wish = false;
+      this.state.justUnlockedIdx = slot.idx;
+      if (typeof window.fireCheerConfetti === 'function') window.fireCheerConfetti();
+    }
+    if (typeof window.triggerHaptic === 'function') window.triggerHaptic(justUnlocked ? 18 : 8);
+    const ok = await this.saveSeries(s);
+    if (!ok) {
+      this.state.justUnlockedIdx = -1;
+      await this.loadSeriesList();
+      this.renderDex();
+      return;
+    }
+    if (typeof window.showChekiToast === 'function') {
+      const numStr = '#' + String(slot.idx).padStart(3, '0');
+      const label = slot.member ? `${numStr} ${slot.member}` : numStr;
+      window.showChekiToast(
+        justUnlocked
+          ? `🎉 解鎖 ${label}！(×${next})`
+          : (delta > 0 ? `＋1 ${label} (×${next})` : `－1 ${label} (${next > 0 ? `×${next}` : '未點亮'})`),
+        1400
+      );
+    }
+    this.renderDex();
+  },
+
+  onDexSearchInput(val) {
+    this.state.searchQuery = String(val ?? '');
+    const trimmed = this.state.searchQuery.trim();
+    const clearBtn = document.getElementById('pcCrossSearchClearBtn');
+    const resultsEl = document.getElementById('pcCrossSearchResults');
+    if (clearBtn) clearBtn.classList.toggle('hidden', !this.state.searchQuery);
+    if (resultsEl) {
+      if (trimmed) {
+        resultsEl.innerHTML = this.buildCrossSearchResultsHtml(trimmed);
+        resultsEl.classList.remove('hidden');
+      } else {
+        resultsEl.innerHTML = '';
+        resultsEl.classList.add('hidden');
+      }
+    }
+  },
+
+  clearDexSearch() {
+    this.state.searchQuery = '';
+    const inp = document.getElementById('pcCrossSearchInput');
+    if (inp) {
+      inp.value = '';
+      inp.focus?.();
+    }
+    this.onDexSearchInput('');
+  },
+
+  buildCrossSearchResultsHtml(rawQuery) {
+    const q = String(rawQuery || '').trim();
+    const ql = q.toLowerCase();
+    if (!ql) return '';
+    const matches = [];
+    let ownedCount = 0;
+    let dupCount = 0;
+    const list = Array.isArray(this.state?.seriesList) ? this.state.seriesList : [];
+    for (const ser of list) {
+      const serTitle = String(ser?.title || '');
+      const serTitleL = serTitle.toLowerCase();
+      const slots = Array.isArray(ser?.slots) ? ser.slots : [];
+      for (const sl of slots) {
+        const numStr = '#' + String(sl.idx).padStart(3, '0');
+        const haystack = `${numStr} ${sl.idx} ${sl.member || ''} ${sl.variant || ''} ${sl.note || ''} ${serTitle}`.toLowerCase();
+        if (haystack.includes(ql) || serTitleL.includes(ql)) {
+          const qty = sl.qty || 0;
+          if (qty > 0) ownedCount++;
+          if (qty > 1) dupCount++;
+          matches.push({ ser, sl, numStr, qty });
+        }
+      }
+    }
+    if (!matches.length) {
+      return `<div class="px-3 py-2.5 text-center text-[11px] font-bold text-zinc-500">找不到符合「${this.esc(q)}」的小卡</div>`;
+    }
+    const maxShow = 30;
+    const shown = matches.slice(0, maxShow);
+    const rowsHtml = shown.map(({ ser, sl, numStr, qty }) => {
+      const imgSrc = sl.realImg || sl.sampleImg;
+      const imgSide = sl.realImg ? 'real' : 'sample';
+      const thumbKey = imgSrc ? this.makeSlotThumbKey(ser?.id, sl.idx, imgSide, imgSrc) : '';
+      const displaySrc = imgSrc ? this.getSlotThumbSrc(imgSrc, thumbKey, ser?.id) : '';
+      const badgeHtml = qty > 1
+        ? `<span class="px-1.5 py-0.5 rounded-full bg-amber-300 border border-cheki-dark text-[9px] font-black text-zinc-950 shrink-0">×${qty}</span>`
+        : qty === 1
+          ? `<span class="px-1.5 py-0.5 rounded-full bg-emerald-200 border border-cheki-dark text-[9px] font-black text-emerald-900 shrink-0">已收</span>`
+          : sl.wish
+            ? `<span class="px-1.5 py-0.5 rounded-full bg-pink-500 text-[9px] font-black text-white shrink-0">求</span>`
+            : `<span class="px-1.5 py-0.5 rounded-full bg-zinc-200 text-[9px] font-black text-zinc-600 shrink-0">未收</span>`;
+      const memberLabel = sl.member ? this.esc(sl.member) : '未命名成員';
+      const variantLabel = sl.variant ? ` · 款式 ${this.esc(sl.variant)}` : '';
+      return `
+        <button type="button" class="pc-search-result-row" data-series-id="${this.esc(ser.id)}" data-slot-idx="${Number(sl.idx)}" onclick="PCApp.jumpToSeriesSlot(this.dataset.seriesId, Number(this.dataset.slotIdx))">
+          <div class="pc-search-thumb">
+            ${displaySrc
+              ? `<img src="${displaySrc}" data-pc-thumb-key="${this.esc(thumbKey)}" loading="lazy" class="w-full h-full object-cover ${qty > 0 ? '' : 'grayscale opacity-65'}">`
+              : `<span class="text-[10px] text-zinc-400">${sl.wish ? '💖' : '🔒'}</span>`}
+          </div>
+          <div class="flex-1 min-w-0">
+            <div class="text-[11px] font-black text-zinc-900 truncate">${numStr} ${memberLabel}${variantLabel}</div>
+            <div class="text-[10px] font-bold text-zinc-500 truncate">🃏 ${this.esc(ser.title || '')}</div>
+          </div>
+          ${badgeHtml}
+        </button>
+      `;
+    }).join('');
+    const moreHtml = matches.length > maxShow
+      ? `<div class="px-2.5 py-1.5 text-center text-[10px] font-bold text-zinc-500 border-t border-zinc-200">還有 ${matches.length - maxShow} 筆結果，請輸入更精確關鍵字</div>`
+      : '';
+    return `
+      <div class="pc-search-summary px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px] font-black">
+        <span class="truncate">🔍 跨系列配對 ${matches.length} 張</span>
+        <span class="shrink-0 whitespace-nowrap">✨ 已收 ${ownedCount} · 🔁 複數 ${dupCount}</span>
+      </div>
+      <div class="pc-search-list">${rowsHtml}</div>
+      ${moreHtml}
+    `;
+  },
+
+  jumpToSeriesSlot(seriesId, slotIdx) {
+    const target = this.state.seriesList.find(it => String(it.id) === String(seriesId));
+    if (!target) return;
+    this.state.activeSeriesId = target.id;
+    try { localStorage.setItem('pc_active_series_id', target.id); } catch (_) {}
+    this.renderDex();
+    this.onSlotClick(Number(slotIdx));
+  },
+
+  // --------------------------------------------------------------------------
   // 主圖鑑與卡格原生單次渲染（零後置覆蓋）
   // --------------------------------------------------------------------------
   renderDex() {
@@ -1025,31 +1566,57 @@ window.PCApp = {
     let compGroups = 0;
     groupMap.forEach(arr => { if (arr.every(x => x.qty > 0)) compGroups++; });
 
+    const qcOn = Boolean(this.state.quickCountMode);
+    const searchVal = String(this.state.searchQuery || '');
+    const searchTrim = searchVal.trim();
+    const toolsLabel = this.tr('pc.toolsBtn', '⚙️ 系列管理與備份工具 ▾').replace(/\s*[▾▴]\s*$/, '');
+    const qcLabel = qcOn
+      ? this.tr('pc.quickCountActive', '⚡ 點數中')
+      : this.tr('pc.quickCountBtn', '⚡ 快速點數');
+
     root.innerHTML = `
       <div class="neo-box pc-dex-header-card bg-gradient-to-br from-indigo-50 via-white to-pink-50 rounded-2xl p-3 space-y-2.5">
         <div class="flex items-center gap-1.5 w-full min-w-0">
           <select onchange="PCApp.selectSeries(this.value)" class="pc-series-select px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white font-black text-xs text-zinc-900">
             ${this.state.seriesList.map(it => `<option value="${this.esc(it.id)}" ${it.id === s.id ? 'selected' : ''}>🃏 ${this.esc(it.title)} (${it.slots.filter(x => x.qty > 0).length}/${it.slots.length})</option>`).join('')}
           </select>
-          <button type="button" onclick="PCApp.openCreateModal()" class="px-2.5 py-1.5 rounded-xl bg-cheki-accent text-white neo-btn font-black text-xs shrink-0 active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.newSeriesBtn') : '＋新系列')}</button>
-          <button type="button" onclick="PCApp.openEditSeriesModal()" class="px-2 py-1.5 rounded-xl bg-amber-100 border-2 border-cheki-dark font-black text-xs text-zinc-900 shrink-0 active:scale-95" title="編輯系列">✏️</button>
-          <button type="button" onclick="PCApp.deleteActiveSeries()" class="pc-dark-surface-btn px-2 py-1.5 rounded-xl bg-zinc-100 border-2 border-cheki-dark font-black text-xs text-rose-600 shrink-0 active:scale-95" title="刪除系列">🗑️</button>
+          <button type="button" onclick="PCApp.openCreateModal()" class="px-2.5 py-1.5 rounded-xl bg-cheki-accent text-white neo-btn font-black text-xs shrink-0 active:scale-95">${this.esc(this.tr('pc.newSeriesBtn', '＋新系列'))}</button>
         </div>
 
-        <div class="w-full space-y-1.5">
-          <div class="grid grid-cols-2 gap-1.5 w-full">
-            <button type="button" onclick="PCApp.openSlicerModal()" class="py-1.5 px-2 rounded-xl bg-sky-200 hover:bg-sky-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.slicerBtn') : '✂️ 預覽圖切格墊底')}</button>
-            <div class="flex items-center gap-1 min-w-0">
-              <button type="button" onclick="PCApp.triggerSeriesBackUpload()" class="flex-1 min-w-0 py-1.5 px-2 rounded-xl ${s.backImage ? 'bg-emerald-200' : 'bg-amber-200'} neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${s.backImage ? '✅ 更換共用卡背' : this.esc(typeof window.t === 'function' ? window.t('pc.sharedBackBtn') : '🎴 設定共用卡背')}</button>
-              ${s.backImage ? `<button type="button" id="pcClearSeriesBackBtn" onclick="PCApp.clearSeriesBackImage()" class="py-1.5 px-2 rounded-xl bg-rose-100 hover:bg-rose-200 border-2 border-cheki-dark font-black text-[11px] text-rose-700 shrink-0 active:scale-95" title="移除系列共用卡背">🗑️</button>` : ''}
+        <div class="grid grid-cols-3 gap-1.5 w-full">
+          <button type="button" id="pcQuickCountToggleBtn" onclick="PCApp.toggleQuickCountMode()" class="py-1.5 px-1.5 rounded-xl ${qcOn ? 'pc-quick-count-btn-active bg-amber-400 text-zinc-950' : 'bg-amber-100 hover:bg-amber-200 text-zinc-900'} neo-btn font-black text-[11px] truncate active:scale-95">${this.esc(qcLabel)}</button>
+          <button type="button" onclick="PCApp.openDownloadCenter()" class="py-1.5 px-1.5 rounded-xl bg-indigo-200 hover:bg-indigo-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(this.tr('pc.posterBtn', '🖼️ 下載圖鑑'))}</button>
+          <button type="button" onclick="PCApp.openTradeSheetModal()" class="py-1.5 px-1.5 rounded-xl bg-pink-200 hover:bg-pink-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(this.tr('pc.tradeBtn', '🔁 讓/求換卡'))}</button>
+        </div>
+
+        <div class="space-y-1.5">
+          <div class="relative w-full">
+            <input id="pcCrossSearchInput" type="search" value="${this.esc(searchVal)}" oninput="PCApp.onDexSearchInput(this.value)" placeholder="${this.esc(this.tr('pc.searchPlaceholder', '🔍 跨系列搜尋成員／款式...'))}" class="pc-cross-search-input w-full rounded-xl border-2 border-cheki-dark bg-white text-xs font-bold text-zinc-900">
+            <button id="pcCrossSearchClearBtn" type="button" onclick="PCApp.clearDexSearch()" class="pc-cross-search-clear ${searchVal ? '' : 'hidden'}" title="清除搜尋">✕</button>
+          </div>
+          <div id="pcCrossSearchResults" class="${searchTrim ? '' : 'hidden'}">${searchTrim ? this.buildCrossSearchResultsHtml(searchTrim) : ''}</div>
+        </div>
+
+        <details id="pcDexToolsDetails" class="pc-ai-collapse rounded-xl border-2 border-cheki-dark bg-white/80 px-2.5 py-1.5" ${this.state.dexToolsOpen ? 'open' : ''} ontoggle="PCApp.state.dexToolsOpen=this.open">
+          <summary class="flex items-center justify-between gap-2 text-[11px] font-black text-zinc-800">
+            <span class="truncate">${this.esc(toolsLabel)}</span>
+            <span class="pc-more-chevron shrink-0">▾</span>
+          </summary>
+          <div class="pc-dex-tools-body space-y-1.5">
+            <div class="grid grid-cols-2 gap-1.5 w-full">
+              <button type="button" onclick="PCApp.openSlicerModal()" class="py-1.5 px-2 rounded-xl bg-sky-200 hover:bg-sky-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(this.tr('pc.slicerBtn', '✂️ 預覽圖切格墊底'))}</button>
+              <div class="flex items-center gap-1 min-w-0">
+                <button type="button" onclick="PCApp.triggerSeriesBackUpload()" class="flex-1 min-w-0 py-1.5 px-2 rounded-xl ${s.backImage ? 'bg-emerald-200' : 'bg-amber-200'} neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${s.backImage ? '✅ 更換共用卡背' : this.esc(this.tr('pc.sharedBackBtn', '🎴 設定／更換共用卡背'))}</button>
+                ${s.backImage ? `<button type="button" id="pcClearSeriesBackBtn" onclick="PCApp.clearSeriesBackImage()" class="py-1.5 px-2 rounded-xl bg-rose-100 hover:bg-rose-200 border-2 border-cheki-dark font-black text-[11px] text-rose-700 shrink-0 active:scale-95" title="移除系列共用卡背">🗑️</button>` : ''}
+              </div>
+            </div>
+            <div class="grid grid-cols-3 gap-1.5 w-full">
+              <button type="button" onclick="PCApp.openEditSeriesModal()" class="py-1.5 px-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 border-2 border-cheki-dark font-black text-[11px] text-zinc-900 truncate active:scale-95">✏️ 編輯系列</button>
+              <button type="button" onclick="PCApp.openPcBackupModal()" class="pc-dark-surface-btn py-1.5 px-1.5 rounded-xl bg-white hover:bg-zinc-100 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(this.tr('pc.backupBtn', '💾 備份同步'))}</button>
+              <button type="button" onclick="PCApp.deleteActiveSeries()" class="py-1.5 px-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 border-2 border-cheki-dark font-black text-[11px] text-rose-700 truncate active:scale-95">🗑️ 刪除此系列</button>
             </div>
           </div>
-          <div class="grid grid-cols-3 gap-1.5 w-full">
-            <button type="button" onclick="PCApp.openDownloadCenter()" class="py-1.5 px-1.5 rounded-xl bg-indigo-200 hover:bg-indigo-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.posterBtn') : '🖼️ 下載圖鑑')}</button>
-            <button type="button" onclick="PCApp.openTradeSheetModal()" class="py-1.5 px-1.5 rounded-xl bg-pink-200 hover:bg-pink-300 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.tradeBtn') : '🔁 讓/求換卡')}</button>
-            <button type="button" onclick="PCApp.openPcBackupModal()" class="pc-dark-surface-btn py-1.5 px-1.5 rounded-xl bg-white hover:bg-zinc-100 neo-btn font-black text-[11px] text-zinc-900 truncate active:scale-95">${this.esc(typeof window.t === 'function' ? window.t('pc.backupBtn') : '💾 備份同步')}</button>
-          </div>
-        </div>
+        </details>
 
         <div class="space-y-1">
           <div class="pc-progress-meta flex items-center justify-between gap-1 text-[10.5px] font-black text-zinc-800">
@@ -1062,11 +1629,18 @@ window.PCApp = {
         </div>
 
         <div class="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
-          ${[['ALL', typeof window.t === 'function' ? window.t('pc.filterAll') : '📁 全部'], ['OWNED', typeof window.t === 'function' ? window.t('pc.filterOwned') : '✨ 已擁有'], ['MISSING', typeof window.t === 'function' ? window.t('pc.filterMissing') : '🔒 未點亮'], ['TRADE', typeof window.t === 'function' ? window.t('pc.filterDup') : '🔁 複數/求換']].map(([k, lab]) => `
-            <button type="button" onclick="PCApp.setFilter('${k}')" class="pc-filter-pill px-2.5 py-1 rounded-full border-2 border-cheki-dark text-[10px] font-black shrink-0 ${this.state.filter === k ? 'pc-filter-pill-active bg-indigo-600 text-white' : 'bg-white text-zinc-700'}">${lab}</button>
+          ${[['ALL', this.tr('pc.filterAll', '📁 全部')], ['OWNED', this.tr('pc.filterOwned', '✨ 已擁有')], ['MISSING', this.tr('pc.filterMissing', '🔒 未點亮')], ['TRADE', this.tr('pc.filterDup', '🔁 複數/求換')]].map(([k, lab]) => `
+            <button type="button" onclick="PCApp.setFilter('${k}')" class="pc-filter-pill px-2.5 py-1 rounded-full border-2 border-cheki-dark text-[10px] font-black shrink-0 ${this.state.filter === k ? 'pc-filter-pill-active bg-indigo-600 text-white' : 'bg-white text-zinc-700'}">${this.esc(lab)}</button>
           `).join('')}
         </div>
       </div>
+
+      ${qcOn ? `
+        <div id="pcQuickCountBanner" class="rounded-xl border-2 border-cheki-dark px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] font-black">
+          <span class="leading-tight">⚡ 快速點數中：點卡格 +1 · 點「－」減 1 · 點「🔍」看詳情</span>
+          <button type="button" onclick="PCApp.toggleQuickCountMode()" class="px-2 py-0.5 rounded-lg bg-white border border-cheki-dark text-[10px] font-black text-zinc-900 shrink-0 active:scale-95">完成</button>
+        </div>
+      ` : ''}
 
       <div class="space-y-2.5">
         ${[...groupMap.entries()].map(([gIdx, arr]) => {
@@ -1106,27 +1680,40 @@ window.PCApp = {
     const cssRad = this.getSlotCssRadius(sl.radiusPct, s);
     const unlocked = sl.qty > 0;
     const imgSrc = sl.realImg || sl.sampleImg;
+    const imgSide = sl.realImg ? 'real' : 'sample';
+    const thumbKey = imgSrc ? this.makeSlotThumbKey(s?.id, sl.idx, imgSide, imgSrc) : '';
+    const displaySrc = imgSrc ? this.getSlotThumbSrc(imgSrc, thumbKey, s?.id) : '';
     const numStr = '#' + String(sl.idx).padStart(3, '0');
     const borderCls = unlocked
       ? (sl.rarity === 'SIGN' ? 'pc-sign-border' : sl.rarity === 'HOLO' ? 'pc-holo-border' : 'bg-zinc-900 p-[2px]')
       : 'bg-zinc-300 p-[2px]';
     const animCls = this.state.justUnlockedIdx === sl.idx ? 'pc-unlock-anim' : '';
+    const qcOn = Boolean(this.state.quickCountMode);
+    const clickHandler = qcOn ? `PCApp.quickAdjustSlotQty(${sl.idx}, 1)` : `PCApp.onSlotClick(${sl.idx})`;
 
     return `
-      <div onclick="PCApp.onSlotClick(${sl.idx})" class="min-w-0 ${borderCls} ${animCls} cursor-pointer active:scale-95 transition shadow-sm" style="border-radius:${cssRad};">
+      <div onclick="${clickHandler}" class="min-w-0 ${borderCls} ${animCls} ${qcOn ? 'pc-qc-slot-card' : ''} cursor-pointer active:scale-95 transition shadow-sm" style="border-radius:${cssRad};">
         <div class="w-full bg-zinc-900 overflow-hidden relative flex flex-col items-center justify-center" style="aspect-ratio:${spec.css}; border-radius:${cssRad};">
-          ${imgSrc
-            ? `<img src="${imgSrc}" loading="lazy" class="w-full h-full object-cover ${unlocked ? '' : 'grayscale contrast-75 brightness-50 opacity-65'} pointer-events-none">`
+          ${displaySrc
+            ? `<img src="${displaySrc}" data-pc-thumb-key="${this.esc(thumbKey)}" loading="lazy" class="w-full h-full object-cover ${unlocked ? '' : 'grayscale contrast-75 brightness-50 opacity-65'} pointer-events-none">`
             : `<div class="text-center px-1 space-y-1 pointer-events-none">
                  <span class="block text-sm opacity-75">${sl.wish ? '💖' : '🔒'}</span>
                  <span class="block text-[11px] font-black text-zinc-300 leading-none">${numStr}</span>
                  <span class="block text-[10px] font-bold text-zinc-500 leading-none">款式 ${this.esc(sl.variant)}</span>
                </div>`}
-          <span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-black leading-none">${numStr}</span>
+          ${qcOn
+            ? `<div class="absolute top-1 left-1 flex flex-col items-start gap-0.5 pointer-events-none">
+                 <span class="px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-black leading-none">${numStr}</span>
+                 ${sl.qty > 0 ? `<span class="px-1.5 py-0.5 rounded-full bg-amber-300 border border-zinc-900 text-zinc-950 text-[9px] font-black leading-none">×${sl.qty}</span>` : ''}
+               </div>`
+            : `<span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-black leading-none">${numStr}</span>`}
           ${(imgSrc && !unlocked) ? `<span class="absolute inset-0 flex items-center justify-center text-lg pointer-events-none drop-shadow">${sl.wish ? '💖' : '🔒'}</span>` : ''}
           ${sl.realImg ? `<span class="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-emerald-400/95 text-zinc-950 text-[8px] font-black leading-none">真卡</span>` : ''}
-          ${sl.qty > 1 ? `<span class="absolute top-1 right-1 px-1.5 py-0.5 rounded-full bg-amber-300 border border-zinc-900 text-zinc-950 text-[9px] font-black leading-none">×${sl.qty}</span>` : ''}
-          ${(sl.wish && !unlocked) ? `<span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-pink-500 text-white text-[8px] font-black leading-none">求</span>` : ''}
+          ${qcOn
+            ? `<button type="button" onclick="event.stopPropagation(); PCApp.onSlotClick(${sl.idx})" class="pc-qc-pill pc-qc-inspect-pill" title="查看詳情">🔍</button>
+               ${sl.qty > 0 ? `<button type="button" onclick="event.stopPropagation(); PCApp.quickAdjustSlotQty(${sl.idx}, -1)" class="pc-qc-pill pc-qc-minus-pill" title="數量減 1">－</button>` : ''}`
+            : `${sl.qty > 1 ? `<span class="absolute top-1 right-1 px-1.5 py-0.5 rounded-full bg-amber-300 border border-zinc-900 text-zinc-950 text-[9px] font-black leading-none">×${sl.qty}</span>` : ''}
+               ${(sl.wish && !unlocked) ? `<span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-pink-500 text-white text-[8px] font-black leading-none">求</span>` : ''}`}
         </div>
       </div>
     `;
@@ -1731,7 +2318,7 @@ Object.assign(PCApp, {
 
   slicer: {
     img: null,
-    mode: 'auto', // 'auto' | 'grid'
+    mode: 'grid', // 'auto' | 'grid'
     thresh: 212,
     trimPct: 1,
     boxes: [],
@@ -1791,10 +2378,10 @@ Object.assign(PCApp, {
 
           <div class="bg-zinc-900 rounded-2xl p-2 border-2 border-cheki-dark flex flex-col items-center">
             <div class="w-full max-h-[42vh] flex items-center justify-center overflow-hidden rounded-xl bg-zinc-950 relative">
-              <canvas id="pcSlicerCanvas" class="max-h-[42vh] max-w-full w-auto h-auto object-contain cursor-pointer" style="touch-action:none;"></canvas>
-              <div id="pcSlicerEmptyHint" class="py-10 text-center space-y-2">
+              <canvas id="pcSlicerCanvas" class="hidden max-h-[42vh] max-w-full w-auto h-auto object-contain cursor-pointer" style="touch-action:none;"></canvas>
+              <div id="pcSlicerEmptyHint" class="w-full py-10 px-4 text-center space-y-2">
                 <p class="text-xs font-black text-zinc-300">尚未載入官方一覽圖</p>
-                <button type="button" onclick="document.getElementById('pcSheetFileInput').click()" class="px-4 py-2 rounded-xl bg-sky-400 text-zinc-950 neo-btn text-xs font-black">🖼️ 選擇官方預覽圖</button>
+                <button type="button" onclick="document.getElementById('pcSheetFileInput').click()" class="px-4 py-2 rounded-xl bg-sky-400 text-zinc-950 neo-btn text-xs font-black whitespace-nowrap">🖼️ 選擇官方預覽圖</button>
               </div>
             </div>
             <div class="w-full flex items-center justify-between mt-1.5 px-1 text-[11px] font-black gap-2">
@@ -1805,11 +2392,11 @@ Object.assign(PCApp, {
 
           <div class="rounded-2xl border-2 border-cheki-dark bg-white p-2.5 space-y-2 text-xs">
             <div class="grid grid-cols-2 gap-1.5">
-              <button type="button" id="pcSliceModeAuto" onclick="PCApp.setSlicerMode('auto')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black">✨ 智能防黏偵測</button>
               <button type="button" id="pcSliceModeGrid" onclick="PCApp.setSlicerMode('grid')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black">📐 手拉橙框網格</button>
+              <button type="button" id="pcSliceModeAuto" onclick="PCApp.setSlicerMode('auto')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black">✨ 智能偵測</button>
             </div>
 
-            <div id="pcSliceAutoInputs" class="space-y-1.5 pt-0.5">
+            <div id="pcSliceAutoInputs" class="hidden space-y-1.5 pt-0.5">
               <div class="flex items-center justify-between text-[11px] font-black">
                 <span>🎯 去白底/水印靈敏度</span>
                 <span id="pcSliceThreshVal" class="text-indigo-600">212</span>
@@ -1817,7 +2404,7 @@ Object.assign(PCApp, {
               <input id="pcSliceThreshSlider" type="range" min="170" max="242" value="212" oninput="PCApp.onSlicerParamChange()" class="w-full accent-indigo-600">
             </div>
 
-            <div id="pcSliceGridInputs" class="hidden space-y-2 pt-0.5">
+            <div id="pcSliceGridInputs" class="space-y-2 pt-0.5">
               <div class="grid grid-cols-3 gap-1.5 items-end">
                 <label class="font-black text-[11px]">橫排 (Rows)
                   <input id="pcSliceRowsInp" type="number" min="1" max="20" value="3" onchange="PCApp.buildGridBoxesFromRect(false)" class="mt-0.5 w-full px-2 py-1 rounded-lg border-2 border-cheki-dark bg-zinc-50 font-black">
@@ -1827,26 +2414,34 @@ Object.assign(PCApp, {
                 </label>
                 <button type="button" onclick="PCApp.autoFitGridOuterBox()" class="py-1.5 rounded-lg bg-amber-100 border-2 border-cheki-dark font-black text-[10px]">🎯 自動套框</button>
               </div>
-              <div class="grid grid-cols-2 gap-2">
-                <label class="font-black text-[10px]">
-                  <div class="flex justify-between"><span>↔️ 左右格距</span><span id="pcSliceGapXVal" class="text-amber-600">1.5%</span></div>
-                  <input id="pcSliceGapXSlider" type="range" min="0" max="14" step="0.5" value="1.5" oninput="PCApp.onGridGapChange()" class="w-full accent-amber-500">
-                </label>
-                <label class="font-black text-[10px]">
-                  <div class="flex justify-between"><span>↕️ 上下格距</span><span id="pcSliceGapYVal" class="text-amber-600">1.5%</span></div>
-                  <input id="pcSliceGapYSlider" type="range" min="0" max="14" step="0.5" value="1.5" oninput="PCApp.onGridGapChange()" class="w-full accent-amber-500">
-                </label>
-              </div>
               <p class="text-[10px] font-bold text-amber-700">💡 拖拉「🟠 橙色邊點」框住全部小卡，點綠格可剔除/恢復空白位</p>
             </div>
 
-            <div class="space-y-1 pt-0.5 border-t border-zinc-100">
-              <div class="flex items-center justify-between text-[11px] font-black">
-                <span>✂️ 四邊內縮修邊（去掉細白/藍邊）</span>
-                <span id="pcSliceTrimVal" class="text-pink-600">1%</span>
+            <details id="pcSliceAdvancedDetails" class="pc-ai-collapse rounded-xl border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs">
+              <summary class="font-black text-[11px] text-zinc-600 cursor-pointer select-none flex items-center justify-between gap-2">
+                <span>🎛️ 進階格距與修邊微調</span>
+                <span class="pc-more-chevron text-[10px] text-zinc-400 shrink-0">▾</span>
+              </summary>
+              <div class="pt-2 space-y-2">
+                <div id="pcSliceGapWrap" class="grid grid-cols-2 gap-2">
+                  <label class="font-black text-[10px]">
+                    <div class="flex justify-between"><span>↔️ 左右格距</span><span id="pcSliceGapXVal" class="text-amber-600">1.5%</span></div>
+                    <input id="pcSliceGapXSlider" type="range" min="0" max="14" step="0.5" value="1.5" oninput="PCApp.onGridGapChange()" class="w-full accent-amber-500">
+                  </label>
+                  <label class="font-black text-[10px]">
+                    <div class="flex justify-between"><span>↕️ 上下格距</span><span id="pcSliceGapYVal" class="text-amber-600">1.5%</span></div>
+                    <input id="pcSliceGapYSlider" type="range" min="0" max="14" step="0.5" value="1.5" oninput="PCApp.onGridGapChange()" class="w-full accent-amber-500">
+                  </label>
+                </div>
+                <div class="space-y-1">
+                  <div class="flex items-center justify-between text-[11px] font-black">
+                    <span>✂️ 四邊內縮修邊（去掉細白/藍邊）</span>
+                    <span id="pcSliceTrimVal" class="text-pink-600">1%</span>
+                  </div>
+                  <input id="pcSliceTrimSlider" type="range" min="0" max="6" step="0.5" value="1" oninput="PCApp.onSlicerParamChange()" class="w-full accent-pink-500">
+                </div>
               </div>
-              <input id="pcSliceTrimSlider" type="range" min="0" max="6" step="0.5" value="1" oninput="PCApp.onSlicerParamChange()" class="w-full accent-pink-500">
-            </div>
+            </details>
           </div>
 
           <div class="grid grid-cols-3 gap-1.5">
@@ -1873,18 +2468,24 @@ Object.assign(PCApp, {
             <button type="button" id="pcSideBtnBack" onclick="PCApp.setScanTargetSide('back')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black text-xs transition">✍️ 存為獨立背面</button>
           </div>
 
-          <!-- 比例與裁切模式切換 -->
-          <div class="space-y-1.5">
-            <div class="grid grid-cols-3 gap-1">
-              ${Object.entries(this.CARD_RATIOS).map(([k, info]) => `
-                <button type="button" id="pcRatioBtn_${k}" onclick="PCApp.setScanCardRatio('${k}')" class="py-1 rounded-xl border-2 border-cheki-dark font-black text-[10px] transition">${info.label}</button>
-              `).join('')}
+          <!-- 比例與裁切模式切換（收合並即時顯示狀態） -->
+          <details id="pcScanModeDetails" class="pc-ai-collapse rounded-xl border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs">
+            <summary class="font-black text-[11px] text-zinc-600 cursor-pointer select-none flex items-center justify-between gap-2">
+              <span id="pcScanModeSummaryText" class="truncate">📐 尺寸與模式：日系 63×88 · 四角裁切</span>
+              <span class="pc-more-chevron text-[10px] text-zinc-400 shrink-0">▾</span>
+            </summary>
+            <div class="pt-2 space-y-1.5">
+              <div class="grid grid-cols-3 gap-1">
+                ${Object.entries(this.CARD_RATIOS).map(([k, info]) => `
+                  <button type="button" id="pcRatioBtn_${k}" onclick="PCApp.setScanCardRatio('${k}')" class="py-1 rounded-xl border-2 border-cheki-dark font-black text-[10px] transition">${info.label}</button>
+                `).join('')}
+              </div>
+              <div class="grid grid-cols-2 gap-1.5">
+                <button type="button" id="pcModeBtnQuad" onclick="PCApp.setScanCropMode('quad')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black text-[11px] transition">📐 四角拉點裁切</button>
+                <button type="button" id="pcModeBtnAdjust" onclick="PCApp.setScanCropMode('adjust')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black text-[11px] transition">🔎 拖曳縮放預覽</button>
+              </div>
             </div>
-            <div class="grid grid-cols-2 gap-1.5">
-              <button type="button" id="pcModeBtnQuad" onclick="PCApp.setScanCropMode('quad')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black text-[11px] transition">📐 四角拉點裁切</button>
-              <button type="button" id="pcModeBtnAdjust" onclick="PCApp.setScanCropMode('adjust')" class="py-1.5 rounded-xl border-2 border-cheki-dark font-black text-[11px] transition">🔎 拖曳縮放預覽</button>
-            </div>
-          </div>
+          </details>
 
           <!-- 鏡頭與畫布舞台（取消固定圓角遮罩，真實呈現 0%~15% 圓角） -->
           <div class="bg-zinc-950 rounded-2xl p-2.5 border-2 border-cheki-dark flex flex-col items-center space-y-2">
@@ -1907,12 +2508,12 @@ Object.assign(PCApp, {
               </button>
             </div>
 
-            <div class="grid grid-cols-3 gap-1.5 w-full">
-              <button type="button" onclick="PCApp.startLiveCamera()" class="py-1.5 px-1.5 rounded-xl bg-emerald-400 text-zinc-950 font-black text-[11px] active:scale-95">📷 鏡頭直拍</button>
-              <button type="button" onclick="PCApp.triggerSystemCameraScan()" class="py-1.5 px-1.5 rounded-xl bg-amber-300 text-zinc-950 font-black text-[11px] active:scale-95">📱 系統相機</button>
+            <div class="grid grid-cols-2 gap-1.5 w-full">
+              <button type="button" onclick="PCApp.triggerSystemCameraScan()" class="py-1.5 px-1.5 rounded-xl bg-amber-300 text-zinc-950 font-black text-[11px] active:scale-95">📱 系統相機拍照</button>
               <button type="button" onclick="document.getElementById('pcScanFileInput').click()" class="py-1.5 px-1.5 rounded-xl bg-sky-400 text-zinc-950 font-black text-[11px] active:scale-95">🖼️ 相簿選相</button>
             </div>
             <div class="flex items-center gap-1.5 flex-wrap justify-center">
+              <button type="button" onclick="PCApp.startLiveCamera()" class="px-2.5 py-1 rounded-xl bg-white/15 text-white font-black text-[11px] active:scale-95">📷 網頁鏡頭</button>
               <button type="button" onclick="PCApp.rotateScanImg()" class="px-2.5 py-1 rounded-xl bg-white/15 text-white font-black text-[11px]">🔄 旋轉 90°</button>
               <button type="button" onclick="PCApp.resetScanTransform()" class="px-2.5 py-1 rounded-xl bg-white/15 text-white font-black text-[11px]">🎯 重置對位</button>
               <button type="button" id="pcFixOldCornerBtn" onclick="PCApp.nudgeZoomToRemoveOldCorners()" class="hidden px-2.5 py-1 rounded-xl bg-amber-300 text-zinc-950 font-black text-[11px] active:scale-95">🩹 清舊黑角</button>
@@ -1920,24 +2521,12 @@ Object.assign(PCApp, {
           </div>
 
           <!-- 濾鏡、微調與無損圓角滑桿 -->
-          <div class="rounded-2xl border-2 border-cheki-dark bg-white p-2.5 space-y-1.5 text-[11px] font-black">
+          <div class="rounded-2xl border-2 border-cheki-dark bg-white p-2.5 space-y-2 text-[11px] font-black">
             <label id="pcScanZoomWrap" class="block">
               <div class="flex justify-between"><span>🔎 縮放比例（支援雙指縮放）</span><span id="pcScanZoomVal" class="text-indigo-600">100%</span></div>
               <input id="pcScanZoom" type="range" min="50" max="260" value="100" oninput="PCApp.onScanSlider()" class="w-full accent-indigo-600">
             </label>
-            <label id="pcScanFineRotWrap" class="block">
-              <div class="flex justify-between"><span>📐 微角度水平校正</span><span id="pcScanFineRotVal" class="text-teal-600">0°</span></div>
-              <input id="pcScanFineRot" type="range" min="-15" max="15" step="0.5" value="0" oninput="PCApp.onScanSlider()" class="w-full accent-teal-500">
-            </label>
             <div class="grid grid-cols-2 gap-2">
-              <label class="block">
-                <div class="flex justify-between"><span>✨ 去反光</span><span id="pcScanDeglareVal" class="text-sky-600">15</span></div>
-                <input id="pcScanDeglare" type="range" min="0" max="100" value="15" oninput="PCApp.onScanSlider()" class="w-full accent-sky-500">
-              </label>
-              <label class="block">
-                <div class="flex justify-between"><span>🔪 清晰銳化</span><span id="pcScanSharpenVal" class="text-pink-600">20</span></div>
-                <input id="pcScanSharpen" type="range" min="0" max="100" value="20" oninput="PCApp.onScanSlider()" class="w-full accent-pink-500">
-              </label>
               <label class="block">
                 <div class="flex justify-between"><span>☀️ 亮度</span><span id="pcScanBrightVal" class="text-amber-600">100%</span></div>
                 <input id="pcScanBright" type="range" min="75" max="130" value="100" oninput="PCApp.onScanSlider()" class="w-full accent-amber-500">
@@ -1947,14 +2536,38 @@ Object.assign(PCApp, {
                 <input id="pcScanRadius" type="range" min="0" max="15" step="1" value="6" oninput="PCApp.onScanSlider()" class="w-full accent-emerald-500">
               </label>
             </div>
+            <details id="pcScanAdvancedSliders" class="pc-ai-collapse rounded-xl border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs">
+              <summary class="font-black text-[11px] text-zinc-600 cursor-pointer select-none flex items-center justify-between gap-2">
+                <span>🎛️ 進階調光・銳化・水平校正</span>
+                <span class="pc-more-chevron text-[10px] text-zinc-400 shrink-0">▾</span>
+              </summary>
+              <div class="pt-2 space-y-1.5 text-[11px] font-black">
+                <label id="pcScanFineRotWrap" class="block">
+                  <div class="flex justify-between"><span>📐 微角度水平校正</span><span id="pcScanFineRotVal" class="text-teal-600">0°</span></div>
+                  <input id="pcScanFineRot" type="range" min="-15" max="15" step="0.5" value="0" oninput="PCApp.onScanSlider()" class="w-full accent-teal-500">
+                </label>
+                <div class="grid grid-cols-2 gap-2">
+                  <label class="block">
+                    <div class="flex justify-between"><span>✨ 去反光</span><span id="pcScanDeglareVal" class="text-sky-600">15</span></div>
+                    <input id="pcScanDeglare" type="range" min="0" max="100" value="15" oninput="PCApp.onScanSlider()" class="w-full accent-sky-500">
+                  </label>
+                  <label class="block">
+                    <div class="flex justify-between"><span>🔪 清晰銳化</span><span id="pcScanSharpenVal" class="text-pink-600">20</span></div>
+                    <input id="pcScanSharpen" type="range" min="0" max="100" value="20" oninput="PCApp.onScanSlider()" class="w-full accent-pink-500">
+                  </label>
+                </div>
+              </div>
+            </details>
           </div>
 
           <button type="button" id="pcScanSaveSubmitBtn" onclick="PCApp.saveScannedCard()" class="w-full py-3 rounded-2xl bg-cheki-accent text-white neo-btn font-black text-xs active:scale-95">
             ✨ 儲存正面真卡並點亮圖鑑
           </button>
-          <button type="button" onclick="PCApp.downloadCurrentScannerPreview()" class="w-full py-2 rounded-2xl bg-sky-100 border-2 border-cheki-dark text-blue-950 font-black text-xs active:scale-95">
-            ⬇️ 直接下載目前裁切圖至手機相簿 (.png)
-          </button>
+          <div class="text-center pt-0.5">
+            <button type="button" onclick="PCApp.downloadCurrentScannerPreview()" class="px-3 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-600 font-black text-[11px] active:scale-95">
+              ⬇️ 直接下載目前裁切圖 (.png)
+            </button>
+          </div>
         </div>
       </div>
     `;
@@ -1968,7 +2581,19 @@ Object.assign(PCApp, {
   // 1. 官方預覽大圖切格引擎（智能防黏排 ＋ 手拉 8 點橙框網格）
   // --------------------------------------------------------------------------
   openSlicerModal() {
+    const s = this.getActiveSeries();
+    if (s) {
+      const cols = Math.max(1, Math.min(20, Number(s.groupCols) || 3));
+      const rows = Math.max(1, Math.min(20, Math.ceil((s.slots?.length || cols) / cols)));
+      const colsInp = document.getElementById('pcSliceColsInp');
+      const rowsInp = document.getElementById('pcSliceRowsInp');
+      if (colsInp) colsInp.value = String(cols);
+      if (rowsInp) rowsInp.value = String(rows);
+    }
     this.updateSlicerModeButtons();
+    const hasImg = Boolean(this.slicer.img);
+    document.getElementById('pcSlicerCanvas')?.classList.toggle('hidden', !hasImg);
+    document.getElementById('pcSlicerEmptyHint')?.classList.toggle('hidden', hasImg);
     document.getElementById('pcSlicerModal')?.classList.remove('hidden');
     if (!this.slicer.img) document.getElementById('pcSheetFileInput')?.click();
   },
@@ -1989,6 +2614,7 @@ Object.assign(PCApp, {
     if (bG) bG.className = `py-1.5 rounded-xl border-2 border-cheki-dark font-black ${!isAuto ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-100 text-zinc-700'}`;
     document.getElementById('pcSliceAutoInputs')?.classList.toggle('hidden', !isAuto);
     document.getElementById('pcSliceGridInputs')?.classList.toggle('hidden', isAuto);
+    document.getElementById('pcSliceGapWrap')?.classList.toggle('hidden', isAuto);
   },
 
   onSlicerParamChange() {
@@ -2036,6 +2662,7 @@ Object.assign(PCApp, {
       this.slicer.img = c;
       this.slicer.excludedKeys.clear();
       document.getElementById('pcSlicerEmptyHint')?.classList.add('hidden');
+      document.getElementById('pcSlicerCanvas')?.classList.remove('hidden');
       this.recomputeSlicerBoxes();
     };
     im.onerror = () => URL.revokeObjectURL(objUrl);
@@ -2456,7 +3083,7 @@ Object.assign(PCApp, {
       ctx.fillStyle = '#A1A1AA';
       ctx.font = '900 15px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('請按下方「📷 鏡頭直拍」', cv.width / 2, cv.height / 2 - 12);
+      ctx.fillText('請按下方「📱 系統相機拍照」', cv.width / 2, cv.height / 2 - 12);
       ctx.fillText('或「🖼️ 相簿選相」開始', cv.width / 2, cv.height / 2 + 16);
       ctx.textAlign = 'left';
     }
@@ -2661,6 +3288,12 @@ Object.assign(PCApp, {
     document.getElementById('pcScanZoomWrap')?.classList.toggle('hidden', isQuad);
     document.getElementById('pcScanFineRotWrap')?.classList.toggle('hidden', isQuad);
 
+    const modeSummaryEl = document.getElementById('pcScanModeSummaryText');
+    if (modeSummaryEl) {
+      const cleanRatio = String(spec.label || '').replace(/^[^\w\u4e00-\u9fff]+/, '').trim();
+      modeSummaryEl.textContent = `📐 尺寸與模式：${cleanRatio} · ${isQuad ? '四角裁切' : '拖曳縮放'}`;
+    }
+
     const camWrap = document.getElementById('pcLiveCamWrap');
     if (camWrap) camWrap.style.aspectRatio = spec.css;
   },
@@ -2768,8 +3401,12 @@ Object.assign(PCApp, {
     if (this.state?.mode !== 'pc' && typeof this.toggleMode === 'function') {
       this.toggleMode('pc');
     }
-    if (draft.pcSeriesId && Array.isArray(this.state?.series) && this.state.series.some(s => s.id === draft.pcSeriesId)) {
+    const seriesArr = Array.isArray(this.state?.seriesList) && this.state.seriesList.length
+      ? this.state.seriesList
+      : (Array.isArray(this.state?.series) ? this.state.series : []);
+    if (draft.pcSeriesId && seriesArr.some(s => s.id === draft.pcSeriesId)) {
       this.state.activeSeriesId = draft.pcSeriesId;
+      try { localStorage.setItem('pc_active_series_id', draft.pcSeriesId); } catch (_) {}
     }
     this.openCardScanner(draft.pcSlotIdx ?? 0, draft.pcTargetSide || 'front');
     const restoredPhoto = window.__chekiRestoredCameraPhoto;
@@ -3680,7 +4317,26 @@ Object.assign(PCApp, {
   })();
 
   Object.assign(PCApp, {
-    tradeCfg: { seekMode: 'missing', cols: 6, note: '香港面交 / 郵寄交換歡迎 DM ✨' },
+    tradeCfg: {
+      seekMode: 'missing',
+      cols: 6,
+      onlyMarked: false,
+      note: (() => {
+        try {
+          if (typeof localStorage !== 'undefined') {
+            const saved = localStorage.getItem('pc_trade_note');
+            if (saved !== null) return saved;
+          }
+        } catch (_) {}
+        try {
+          const translated = (typeof window !== 'undefined' && typeof window.t === 'function')
+            ? window.t('pc.tradeDefaultNote')
+            : '';
+          if (translated && translated !== 'pc.tradeDefaultNote') return translated;
+        } catch (_) {}
+        return '面交 / 郵寄交換歡迎 DM ✨';
+      })()
+    },
     posterCfg: { cols: 6, dimMissing: true },
     _aiPreviewRaf: null,
     _aiTmpCanvas: null,
@@ -3904,7 +4560,11 @@ Object.assign(PCApp, {
                 <button type="button" id="pcTradeCols3" onclick="PCApp.setTradeOption('cols',3)" class="flex-1 py-1 rounded-lg border-2 border-cheki-dark font-black text-[11px]">3 欄大圖</button>
                 <button type="button" id="pcTradeCols6" onclick="PCApp.setTradeOption('cols',6)" class="flex-1 py-1 rounded-lg border-2 border-cheki-dark font-black text-[11px]">6 欄全覽</button>
               </div>
-              <input type="text" value="香港面交 / 郵寄交換歡迎 DM ✨" oninput="PCApp.onTradeNoteInput(this.value)" placeholder="輸入交換條件備註..." class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark font-bold text-xs bg-zinc-50">
+              <label class="flex items-center gap-2 text-[11px] font-bold text-zinc-700 cursor-pointer">
+                <input id="pcTradeOnlyMarkedCb" type="checkbox" onchange="PCApp.setTradeOption('onlyMarked', this.checked)" class="w-4 h-4 accent-indigo-600 rounded">
+                <span>${this.esc(this.tr('pc.tradeOnlyMarked', '🎯 只顯示有「譲／求」嘅小卡（精簡版）'))}</span>
+              </label>
+              <input id="pcTradeNoteInput" type="text" value="${this.esc(this.tradeCfg.note || '')}" oninput="PCApp.onTradeNoteInput(this.value)" placeholder="輸入交換條件備註..." class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark font-bold text-xs bg-zinc-50">
             </div>
             <div class="grid grid-cols-2 gap-2">
               <button type="button" onclick="PCApp.exportTradeSheet(false)" class="py-2.5 rounded-2xl bg-cheki-accent text-white neo-btn font-black text-xs">⬇️ 下載換卡圖</button>
@@ -3933,27 +4593,38 @@ Object.assign(PCApp, {
               </div>
             </div>
             <div class="space-y-2">
-              <button type="button" id="pcCleanCacheBtn" onclick="PCApp.cleanRedundantCaches()" class="hidden w-full py-2 px-3 rounded-2xl bg-emerald-100 border-2 border-cheki-dark text-emerald-950 font-black text-[11px] active:scale-95 transition"></button>
               <button type="button" onclick="PCApp.syncPhotocardsToDrive()" class="w-full py-2.5 rounded-2xl bg-gradient-to-r from-sky-400 to-blue-500 text-white neo-btn font-black text-xs">☁️ 增量同步小卡圖鑑至 Google Drive</button>
               <button type="button" onclick="PCApp.restorePhotocardsFromDrive()" class="w-full py-2.5 rounded-2xl bg-emerald-300 text-zinc-950 neo-btn font-black text-xs">⬇️ 從 Google Drive 增量還原小卡圖鑑</button>
-              <div class="rounded-2xl border-2 border-zinc-200 bg-white p-2.5 space-y-1.5 text-[11px] font-bold text-zinc-700">
-                <label class="flex items-center gap-2 cursor-pointer">
-                  <input id="pcGdriveCleanOrphansCb" type="checkbox" checked class="w-4 h-4 accent-blue-500 rounded">
-                  <span>備份時同步將本機已刪除嘅舊系列移至 Drive 垃圾桶</span>
-                </label>
-                <label class="flex items-center gap-2 cursor-pointer">
-                  <input id="pcGdriveMirrorRestoreCb" type="checkbox" class="w-4 h-4 accent-pink-500 rounded">
-                  <span>還原時使用「完整鏡像覆蓋」（移除雲端沒有嘅本機系列）</span>
-                </label>
-              </div>
-              <div class="grid grid-cols-2 gap-2">
-                <button type="button" id="pcBackupAuthBtn" onclick="PCApp.openGoogleAuthSettingsFromPc()" class="py-2 px-2 rounded-2xl bg-amber-100 border-2 border-cheki-dark text-zinc-900 font-black text-[11px] truncate active:scale-95">🔑 設定 Client ID</button>
-                <button type="button" onclick="if(typeof window.switchGoogleDriveAccount==='function') window.switchGoogleDriveAccount(); else PCApp.openGoogleAuthSettingsFromPc();" class="py-2 px-2 rounded-2xl bg-white border-2 border-cheki-dark text-zinc-900 font-black text-[11px] truncate active:scale-95">👤 切換 Google 帳號</button>
-              </div>
               <div class="grid grid-cols-2 gap-2 pt-1">
                 <button type="button" onclick="PCApp.exportPhotocardJson()" class="py-2.5 rounded-2xl bg-amber-200 text-zinc-950 neo-btn font-black text-xs">📥 匯出本機 .json</button>
                 <button type="button" onclick="document.getElementById('pcJsonImportInput').click()" class="py-2.5 rounded-2xl bg-white neo-btn font-black text-xs">📤 匯入 .json 還原</button>
               </div>
+              <details id="pcBackupAdvancedDetails" class="pc-ai-collapse rounded-xl border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs">
+                <summary class="font-black text-[11px] text-zinc-600 cursor-pointer select-none flex items-center justify-between gap-2">
+                  <span class="flex items-center gap-1.5 min-w-0">
+                    <span class="truncate">⚙️ 進階同步與暫存設定</span>
+                    <span id="pcBackupAdvBadge" class="hidden px-1.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-400 text-emerald-950 text-[10px] font-black shrink-0"></span>
+                  </span>
+                  <span class="pc-more-chevron text-[10px] text-zinc-400 shrink-0">▾</span>
+                </summary>
+                <div class="pt-2 space-y-2">
+                  <div class="rounded-2xl border-2 border-zinc-200 bg-white p-2.5 space-y-1.5 text-[11px] font-bold text-zinc-700">
+                    <label class="flex items-center gap-2 cursor-pointer">
+                      <input id="pcGdriveCleanOrphansCb" type="checkbox" checked class="w-4 h-4 accent-blue-500 rounded">
+                      <span>備份時同步將本機已刪除嘅舊系列移至 Drive 垃圾桶</span>
+                    </label>
+                    <label class="flex items-center gap-2 cursor-pointer">
+                      <input id="pcGdriveMirrorRestoreCb" type="checkbox" class="w-4 h-4 accent-pink-500 rounded">
+                      <span>還原時使用「完整鏡像覆蓋」（移除雲端沒有嘅本機系列）</span>
+                    </label>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" id="pcBackupAuthBtn" onclick="PCApp.openGoogleAuthSettingsFromPc()" class="py-2 px-2 rounded-2xl bg-amber-100 border-2 border-cheki-dark text-zinc-900 font-black text-[11px] truncate active:scale-95">🔑 設定 Client ID</button>
+                    <button type="button" onclick="if(typeof window.switchGoogleDriveAccount==='function') window.switchGoogleDriveAccount(); else PCApp.openGoogleAuthSettingsFromPc();" class="py-2 px-2 rounded-2xl bg-white border-2 border-cheki-dark text-zinc-900 font-black text-[11px] truncate active:scale-95">👤 切換 Google 帳號</button>
+                  </div>
+                  <button type="button" id="pcCleanCacheBtn" onclick="PCApp.cleanRedundantCaches()" class="hidden w-full py-2 px-3 rounded-2xl bg-emerald-100 border-2 border-cheki-dark text-emerald-950 font-black text-[11px] active:scale-95 transition"></button>
+                </div>
+              </details>
             </div>
           </div>
         </div>
@@ -5142,6 +5813,8 @@ Object.assign(PCApp, {
       if (!s) return;
       this.tradeCfg.cols = s.slots.length >= 12 ? 6 : (s.groupCols || 3);
       this.tradeCfg.seekMode = s.slots.some(x => x.wish) ? 'wish' : 'missing';
+      const noteInp = document.getElementById('pcTradeNoteInput');
+      if (noteInp) noteInp.value = this.tradeCfg.note || '';
       this.updateTradeButtonsUI();
       document.getElementById('pcTradeModal')?.classList.remove('hidden');
       this.renderTradeSheetCanvas();
@@ -5149,28 +5822,43 @@ Object.assign(PCApp, {
 
     closeTradeSheetModal() { document.getElementById('pcTradeModal')?.classList.add('hidden'); },
     setTradeOption(k, v) { this.tradeCfg[k] = v; this.updateTradeButtonsUI(); this.renderTradeSheetCanvas(); },
-    onTradeNoteInput(v) { this.tradeCfg.note = v; clearTimeout(this._tTimer); this._tTimer = setTimeout(() => this.renderTradeSheetCanvas(), 220); },
+    onTradeNoteInput(v) {
+      this.tradeCfg.note = v;
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem('pc_trade_note', String(v ?? '')); } catch (_) {}
+      clearTimeout(this._tTimer);
+      this._tTimer = setTimeout(() => this.renderTradeSheetCanvas(), 220);
+    },
 
     updateTradeButtonsUI() {
-      const setB = (id, on) => {
+      const setB = (id, on, extraCls = 'px-2') => {
         const el = document.getElementById(id);
-        if (el) el.className = `py-1.5 rounded-xl border-2 border-cheki-dark font-black text-[11px] ${on ? 'bg-indigo-600 text-white' : 'bg-zinc-100 text-zinc-700'}`;
+        if (el) el.className = `${extraCls} py-1.5 rounded-xl border-2 border-cheki-dark font-black text-[11px] ${on ? 'bg-indigo-600 text-white' : 'bg-zinc-100 text-zinc-700'}`;
       };
       setB('pcTradeSeekMissing', this.tradeCfg.seekMode === 'missing');
       setB('pcTradeSeekWish', this.tradeCfg.seekMode === 'wish');
-      setB('pcTradeCols3', this.tradeCfg.cols === 3);
-      setB('pcTradeCols6', this.tradeCfg.cols === 6);
+      setB('pcTradeCols3', this.tradeCfg.cols === 3, 'flex-1 px-2.5');
+      setB('pcTradeCols6', this.tradeCfg.cols === 6, 'flex-1 px-2.5');
+      const onlyMarkedCb = document.getElementById('pcTradeOnlyMarkedCb');
+      if (onlyMarkedCb) onlyMarkedCb.checked = Boolean(this.tradeCfg.onlyMarked);
     },
 
     async renderTradeSheetCanvas() {
       const s = this.getActiveSeries(), cv = document.getElementById('pcTradeCanvas');
       if (!s || !cv) return;
 
+      const seekMode = this.tradeCfg.seekMode;
+      const isSeekSlot = (sl) => seekMode === 'wish' ? Boolean(sl.wish) : sl.qty === 0;
+      const displaySlots = this.tradeCfg.onlyMarked
+        ? s.slots.filter(sl => sl.qty > 1 || isSeekSlot(sl))
+        : s.slots;
+
       const spec = this.getSeriesRatioSpec(s);
-      const cols = this.tradeCfg.cols || 6, rows = Math.max(1, Math.ceil(s.slots.length / cols));
+      const cols = this.tradeCfg.cols || 6;
+      const rows = Math.max(1, Math.ceil((displaySlots.length || 1) / cols));
       const W = 1080, pad = 34, gap = cols === 6 ? 14 : 24, headerH = 158, footerH = 66;
       const cardW = Math.floor((W - pad * 2 - gap * (cols - 1)) / cols), cardH = Math.round(cardW * (spec.h / spec.w));
-      const H = headerH + rows * cardH + (rows - 1) * gap + footerH + pad;
+      const gridH = displaySlots.length === 0 ? Math.max(220, cardH) : (rows * cardH + (rows - 1) * gap);
+      const H = headerH + gridH + footerH + pad;
 
       cv.width = W; cv.height = H;
       const ctx = cv.getContext('2d');
@@ -5183,7 +5871,7 @@ Object.assign(PCApp, {
       ctx.lineWidth = 4; ctx.strokeStyle = '#272228'; ctx.stroke();
 
       const giveCnt = s.slots.filter(x => x.qty > 1).length;
-      const seekCnt = s.slots.filter(x => this.tradeCfg.seekMode === 'wish' ? x.wish : x.qty === 0).length;
+      const seekCnt = s.slots.filter(x => isSeekSlot(x)).length;
       ctx.fillStyle = '#272228'; ctx.font = '900 32px "Zen Maru Gothic", sans-serif'; ctx.textBaseline = 'middle';
       ctx.fillText(`🃏 ${s.title}  換卡一覽`, pad + 26, 62);
       ctx.fillStyle = '#52525B'; ctx.font = '700 20px "Zen Maru Gothic", sans-serif';
@@ -5197,41 +5885,58 @@ Object.assign(PCApp, {
       drawLegend(`🟢 譲 ${giveCnt}款`, '#10B981', W - pad - 332);
       drawLegend(`🔴 求 ${seekCnt}款`, '#F43F5E', W - pad - 170);
 
-      const imgs = await Promise.all(s.slots.map(sl => this.loadImgAsync(sl.realImg || sl.sampleImg)));
-      s.slots.forEach((sl, i) => {
-        const r = Math.floor(i / cols), c = i % cols;
-        const x = pad + c * (cardW + gap), y = headerH + r * (cardH + gap);
-        const isGive = sl.qty > 1, isSeek = this.tradeCfg.seekMode === 'wish' ? Boolean(sl.wish) : sl.qty === 0;
-        const rad = Math.round(cardW * ((typeof sl.radiusPct === 'number' ? sl.radiusPct : 6) / 100));
+      if (displaySlots.length === 0) {
+        ctx.fillStyle = '#FFFFFF';
+        this.pcRoundRectPath(ctx, pad, headerH, W - pad * 2, gridH, 24);
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#CBD5E1';
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#3F3F46';
+        ctx.font = '900 28px "Zen Maru Gothic", sans-serif';
+        ctx.fillText('🎯 目前沒有符合「譲／求」條件的小卡', W / 2, headerH + gridH / 2 - 18);
+        ctx.fillStyle = '#71717A';
+        ctx.font = '700 20px "Zen Maru Gothic", sans-serif';
+        ctx.fillText('取消精簡版勾選即可顯示全部圖鑑格', W / 2, headerH + gridH / 2 + 24);
+        ctx.textAlign = 'left';
+      } else {
+        const imgs = await Promise.all(displaySlots.map(sl => this.loadImgAsync(sl.realImg || sl.sampleImg)));
+        displaySlots.forEach((sl, i) => {
+          const r = Math.floor(i / cols), c = i % cols;
+          const x = pad + c * (cardW + gap), y = headerH + r * (cardH + gap);
+          const isGive = sl.qty > 1, isSeek = isSeekSlot(sl);
+          const rad = Math.round(cardW * ((typeof sl.radiusPct === 'number' ? sl.radiusPct : 6) / 100));
 
-        ctx.save(); this.pcRoundRectPath(ctx, x, y, cardW, cardH, rad); ctx.clip();
-        if (imgs[i]) ctx.drawImage(imgs[i], x, y, cardW, cardH);
-        else { ctx.fillStyle = '#E4E4E7'; ctx.fillRect(x, y, cardW, cardH); }
+          ctx.save(); this.pcRoundRectPath(ctx, x, y, cardW, cardH, rad); ctx.clip();
+          if (imgs[i]) ctx.drawImage(imgs[i], x, y, cardW, cardH);
+          else { ctx.fillStyle = '#E4E4E7'; ctx.fillRect(x, y, cardW, cardH); }
 
-        ctx.fillStyle = (!isGive && !isSeek) ? 'rgba(255,255,255,0.52)' : (isGive ? 'rgba(16,185,129,0.16)' : 'rgba(244,63,94,0.18)');
-        ctx.fillRect(x, y, cardW, cardH);
+          ctx.fillStyle = (!isGive && !isSeek) ? 'rgba(255,255,255,0.52)' : (isGive ? 'rgba(16,185,129,0.16)' : 'rgba(244,63,94,0.18)');
+          ctx.fillRect(x, y, cardW, cardH);
 
-        ctx.fillStyle = 'rgba(24,24,27,0.78)'; ctx.fillRect(x, y, Math.max(46, Math.round(cardW * 0.34)), 26);
-        ctx.fillStyle = '#FFFFFF'; ctx.font = '900 15px sans-serif'; ctx.textAlign = 'center';
-        ctx.fillText(`#${sl.idx}`, x + Math.max(23, Math.round(cardW * 0.17)), y + 14);
+          ctx.fillStyle = 'rgba(24,24,27,0.78)'; ctx.fillRect(x, y, Math.max(46, Math.round(cardW * 0.34)), 26);
+          ctx.fillStyle = '#FFFFFF'; ctx.font = '900 15px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText(`#${sl.idx}`, x + Math.max(23, Math.round(cardW * 0.17)), y + 14);
 
-        if (isGive || isSeek) {
-          const stampH = Math.max(36, Math.round(cardH * 0.22)), stampY = y + cardH - stampH;
-          ctx.fillStyle = isGive ? 'rgba(5,150,105,0.92)' : 'rgba(225,29,72,0.92)';
-          ctx.fillRect(x, stampY, cardW, stampH);
-          ctx.fillStyle = '#FFFFFF'; ctx.font = `900 ${cols === 6 ? 26 : 38}px "Zen Maru Gothic", sans-serif`;
-          const extra = sl.qty - 1;
-          ctx.fillText(isGive ? (extra > 1 ? `譲 ×${extra}` : '譲') : '求', x + cardW / 2, stampY + stampH / 2 + 2);
-        } else if (sl.qty === 1) {
-          ctx.fillStyle = 'rgba(39,34,40,0.65)'; ctx.font = `900 ${cols === 6 ? 20 : 28}px sans-serif`;
-          ctx.fillText('済', x + cardW / 2, y + cardH - 22);
-        }
-        ctx.textAlign = 'left'; ctx.restore();
+          if (isGive || isSeek) {
+            const stampH = Math.max(36, Math.round(cardH * 0.22)), stampY = y + cardH - stampH;
+            ctx.fillStyle = isGive ? 'rgba(5,150,105,0.92)' : 'rgba(225,29,72,0.92)';
+            ctx.fillRect(x, stampY, cardW, stampH);
+            ctx.fillStyle = '#FFFFFF'; ctx.font = `900 ${cols === 6 ? 26 : 38}px "Zen Maru Gothic", sans-serif`;
+            const extra = sl.qty - 1;
+            ctx.fillText(isGive ? (extra > 1 ? `譲 ×${extra}` : '譲') : '求', x + cardW / 2, stampY + stampH / 2 + 2);
+          } else if (sl.qty === 1) {
+            ctx.fillStyle = 'rgba(39,34,40,0.65)'; ctx.font = `900 ${cols === 6 ? 20 : 28}px sans-serif`;
+            ctx.fillText('済', x + cardW / 2, y + cardH - 22);
+          }
+          ctx.textAlign = 'left'; ctx.restore();
 
-        ctx.lineWidth = (isGive || isSeek) ? 6 : 2;
-        ctx.strokeStyle = isGive ? '#059669' : (isSeek ? '#E11D48' : '#CBD5E1');
-        this.pcRoundRectPath(ctx, x, y, cardW, cardH, rad); ctx.stroke();
-      });
+          ctx.lineWidth = (isGive || isSeek) ? 6 : 2;
+          ctx.strokeStyle = isGive ? '#059669' : (isSeek ? '#E11D48' : '#CBD5E1');
+          this.pcRoundRectPath(ctx, x, y, cardW, cardH, rad); ctx.stroke();
+        });
+      }
 
       const nick = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.nickname) ? userOshiProfile.nickname : 'ChekiPocket Photocard Dex';
       ctx.fillStyle = '#52525B'; ctx.font = '900 20px "Zen Maru Gothic", sans-serif'; ctx.textAlign = 'center';
@@ -5460,14 +6165,25 @@ Object.assign(PCApp, {
           (lastCloud ? ` · 上次雲端同步：${lastCloud.replace('T', ' ').slice(0, 16)}` : '');
       }
       const cleanBtn = document.getElementById('pcCleanCacheBtn');
+      const advBadge = document.getElementById('pcBackupAdvBadge');
+      const cStats = (cleanBtn || advBadge) ? this.getRedundantCacheStats() : { count: 0, bytes: 0 };
+      const hasCacheHint = cStats.count > 0 && cStats.bytes > 100000;
+      const cacheMb = hasCacheHint ? (cStats.bytes / (1024 * 1024)).toFixed(1) : '0.0';
       if (cleanBtn) {
-        const cStats = this.getRedundantCacheStats();
-        if (cStats.count > 0 && cStats.bytes > 100000) {
-          const mb = (cStats.bytes / (1024 * 1024)).toFixed(1);
+        if (hasCacheHint) {
           cleanBtn.classList.remove('hidden');
-          cleanBtn.textContent = `🧹 釋放無損重裁／AI 舊底圖暫存（約 ${mb} MB · ${cStats.count} 張）`;
+          cleanBtn.textContent = `🧹 釋放無損重裁／AI 舊底圖暫存（約 ${cacheMb} MB · ${cStats.count} 張）`;
         } else {
           cleanBtn.classList.add('hidden');
+        }
+      }
+      if (advBadge) {
+        if (hasCacheHint) {
+          advBadge.classList.remove('hidden');
+          advBadge.textContent = `可清 ${cacheMb}MB`;
+        } else {
+          advBadge.classList.add('hidden');
+          advBadge.textContent = '';
         }
       }
       const authBtn = document.getElementById('pcBackupAuthBtn');
