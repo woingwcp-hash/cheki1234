@@ -507,6 +507,47 @@ window.PCApp = {
       body[data-dark="true"] #pcSlotModalBody button.bg-sky-300,
       body[data-dark="true"] #pcSlotModalBody button.bg-pink-100 { color: #18181B !important; }
 
+      details.pc-ai-collapse > summary { list-style: none; }
+      details.pc-ai-collapse > summary::-webkit-details-marker { display: none; }
+      details.pc-ai-collapse .pc-more-chevron { display: inline-block; transition: transform 0.2s ease; }
+      details.pc-ai-collapse[open] .pc-more-chevron { transform: rotate(180deg); }
+
+      body[data-dark="true"] #pcAiRemasterModal .pc-ai-modal-card {
+        background-color: #1E293B !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+        box-shadow: 3px 3px 0px #020617 !important;
+      }
+      body[data-dark="true"] #pcAiRemasterModal .border-cheki-dark { border-color: #475569 !important; }
+      body[data-dark="true"] #pcAiRemasterModal .pc-ai-card-box,
+      body[data-dark="true"] #pcAiRemasterModal #pcAiApiAdvancedDetails {
+        background-color: #0F172A !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] #pcAiRemasterModal select,
+      body[data-dark="true"] #pcAiRemasterModal input[type="password"] {
+        background-color: #1E293B !important;
+        border-color: #475569 !important;
+        color: #F8FAFC !important;
+      }
+      body[data-dark="true"] #pcAiRemasterModal .text-zinc-700,
+      body[data-dark="true"] #pcAiRemasterModal .text-zinc-600,
+      body[data-dark="true"] #pcAiRemasterModal #pcAiWorkflowSummary,
+      body[data-dark="true"] #pcAiRemasterModal #pcAiApiAdvancedDetails > summary { color: #E2E8F0 !important; }
+      body[data-dark="true"] #pcAiRemasterModal .text-zinc-500,
+      body[data-dark="true"] #pcAiRemasterModal #pcAiStep2Hint { color: #94A3B8 !important; }
+      body[data-dark="true"] #pcAiRemasterModal button.bg-zinc-100 {
+        background-color: #1E293B !important;
+        border-color: #475569 !important;
+        color: #E2E8F0 !important;
+      }
+      body[data-dark="true"] #pcAiRemasterModal button.text-indigo-600 { color: #93C5FD !important; }
+      body[data-dark="true"] #pcAiRemasterModal button.bg-emerald-400,
+      body[data-dark="true"] #pcAiRemasterModal button.bg-sky-200,
+      body[data-dark="true"] #pcAiRemasterModal button.bg-amber-300,
+      body[data-dark="true"] #pcAiRemasterModal button.bg-pink-100 { color: #18181B !important; }
+
       @media (max-width: 480px) {
         header button#topPcModeSwitchBtn { height: 32px !important; padding: 0 8px !important; font-size: 11px !important; border-radius: 12px !important; }
         header button#topSearchBtn, header button#topMoreToolsBtn { width: 32px !important; height: 32px !important; border-radius: 12px !important; font-size: 14px !important; }
@@ -3667,13 +3708,13 @@ Object.assign(PCApp, {
         <input id="pcGeminiAppImportInput" type="file" accept="image/*" class="hidden" onchange="PCApp.importFromGeminiAppFile(event)">
         <input id="pcJsonImportInput" type="file" accept=".json,application/json" class="hidden" onchange="PCApp.importPhotocardJson(event)">
 
-        <!-- ✨ Gemini AI 超高清化（含自動像素級五官對齊 ＋ 60fps 微調滑桿） -->
+        <!-- ✨ Gemini AI 超高清化（精簡 2 步驟 ＋ 預設收合微調與 API 進階） -->
         <div id="pcAiRemasterModal" class="hidden fixed inset-0 z-[140] bg-black/88 flex items-center justify-center p-2.5 overflow-y-auto">
-          <div class="bg-[#FFF9FB] w-full max-w-md rounded-3xl neo-box p-3.5 space-y-2.5 text-zinc-900 max-h-[94vh] overflow-y-auto">
+          <div class="pc-ai-modal-card bg-[#FFF9FB] w-full max-w-md rounded-3xl neo-box p-3.5 space-y-2.5 text-zinc-900 max-h-[94vh] overflow-y-auto">
             <div class="flex justify-between items-center border-b-2 border-cheki-dark pb-2">
-              <div>
+              <div class="min-w-0 pr-2">
                 <h3 class="font-black text-base leading-tight">✨ Gemini AI 小卡超高清化</h3>
-                <p id="pcAiModalSubTitle" class="text-[10px] font-bold text-zinc-500">自動鎖定原圖五官座標 · 去反光網點與前後無縫對比</p>
+                <p id="pcAiModalSubTitle" class="text-[10px] font-bold text-zinc-500 truncate">鎖定原圖五官座標 · 去反光與前後對比</p>
               </div>
               <button type="button" onclick="PCApp.closeAiRemasterModal()" class="w-8 h-8 rounded-full bg-pink-100 neo-btn font-black text-sm shrink-0">✕</button>
             </div>
@@ -3684,7 +3725,7 @@ Object.assign(PCApp, {
             </div>
 
             <div class="bg-zinc-950 rounded-2xl p-2.5 border-2 border-cheki-dark flex flex-col items-center space-y-2">
-              <div id="pcAiCompareBox" class="relative w-52 rounded-xl overflow-hidden border border-white/25 shadow-2xl bg-zinc-900 select-none" style="aspect-ratio:63/88;">
+              <div id="pcAiCompareBox" class="relative w-48 rounded-xl overflow-hidden border border-white/25 shadow-2xl bg-zinc-900 select-none" style="aspect-ratio:63/88; touch-action:none;">
                 <canvas id="pcAiAfterCanvas" class="hidden absolute inset-0 w-full h-full object-cover pointer-events-none"></canvas>
                 <img id="pcAiBeforeImg" class="absolute inset-0 w-full h-full object-cover pointer-events-none">
                 <div id="pcAiDividerLine" class="hidden absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(0,0,0,0.9)] pointer-events-none" style="left:50%;">
@@ -3701,77 +3742,82 @@ Object.assign(PCApp, {
               <div id="pcAiCompareSliderWrap" class="hidden w-full px-1 space-y-2">
                 <div class="space-y-0.5">
                   <div class="flex justify-between text-[10px] font-black text-zinc-300">
-                    <span>◀ 原本掃描</span>
-                    <span id="pcAiCompareHint">拉動檢視五官與細節對比</span>
+                    <span>◀ 原圖</span>
+                    <span id="pcAiCompareHint">左右拖動對比前後</span>
                     <span class="text-emerald-300">AI 高清 ▶</span>
                   </div>
                   <input id="pcAiCompareRange" type="range" min="0" max="100" value="50" oninput="PCApp.updateAiCompareSplit(this.value)" class="w-full accent-emerald-400">
                 </div>
 
-                <!-- 🎯 五官／背面版面座標自動對齊與微調面板 -->
-                <div class="rounded-xl bg-zinc-900/95 border border-white/15 p-2 space-y-1.5 text-[10px] font-black text-zinc-200">
-                  <div class="flex items-center justify-between gap-1">
-                    <span id="pcAiAlignTitle" class="text-emerald-300">🎯 五官對位微調（修正 AI 縮放/移位）</span>
-                    <div class="flex items-center gap-1">
-                      <button type="button" onclick="PCApp.runAutoAlignCurrentAi()" class="px-2 py-0.5 rounded bg-emerald-400 text-zinc-950 font-black">⚡ 自動對齊</button>
-                      <button type="button" onclick="PCApp.resetAiAlignment()" class="px-1.5 py-0.5 rounded bg-white/15 text-white font-black">↺ 置中</button>
+                <!-- 🎯 位置微調抽屜（預設收合，有偏移先展開） -->
+                <details id="pcAiAlignDetails" class="pc-ai-collapse rounded-xl bg-zinc-900 border border-white/15 px-2.5 py-1.5 text-[10px] font-black text-zinc-200">
+                  <summary class="flex items-center justify-between gap-2 cursor-pointer select-none">
+                    <span id="pcAiAlignTitle" class="text-emerald-300 truncate">🎯 五官位置微調（如有偏移先展開）</span>
+                    <span class="pc-more-chevron text-zinc-400 shrink-0">▾</span>
+                  </summary>
+                  <div class="pt-2 space-y-2">
+                    <div class="flex items-center gap-1.5">
+                      <button type="button" onclick="PCApp.runAutoAlignCurrentAi()" class="flex-1 py-1 px-2 rounded-lg bg-emerald-400 text-zinc-950 font-black whitespace-nowrap active:scale-95">⚡ 自動對齊</button>
+                      <button type="button" onclick="PCApp.resetAiAlignment()" class="py-1 px-2.5 rounded-lg bg-white/15 text-white font-black whitespace-nowrap active:scale-95">↺ 置中</button>
+                    </div>
+                    <div class="grid grid-cols-3 gap-1.5">
+                      <label class="block">
+                        <div class="flex justify-between text-[9.5px]"><span>🔎 縮放</span><span id="pcAiAlignZoomVal" class="text-sky-300">100%</span></div>
+                        <input id="pcAiAlignZoom" type="range" min="82" max="118" step="0.2" value="100" oninput="PCApp.onAiAlignInput()" class="w-full accent-sky-400">
+                      </label>
+                      <label class="block">
+                        <div class="flex justify-between text-[9.5px]"><span>↔ 左右</span><span id="pcAiAlignXVal" class="text-amber-300">0%</span></div>
+                        <input id="pcAiAlignX" type="range" min="-14" max="14" step="0.2" value="0" oninput="PCApp.onAiAlignInput()" class="w-full accent-amber-400">
+                      </label>
+                      <label class="block">
+                        <div class="flex justify-between text-[9.5px]"><span>↕ 上下</span><span id="pcAiAlignYVal" class="text-pink-300">0%</span></div>
+                        <input id="pcAiAlignY" type="range" min="-14" max="14" step="0.2" value="0" oninput="PCApp.onAiAlignInput()" class="w-full accent-pink-400">
+                      </label>
                     </div>
                   </div>
-                  <div class="grid grid-cols-3 gap-1.5">
-                    <label class="block">
-                      <div class="flex justify-between text-[9.5px]"><span>🔎 縮放</span><span id="pcAiAlignZoomVal" class="text-sky-300">100%</span></div>
-                      <input id="pcAiAlignZoom" type="range" min="82" max="118" step="0.2" value="100" oninput="PCApp.onAiAlignInput()" class="w-full accent-sky-400">
-                    </label>
-                    <label class="block">
-                      <div class="flex justify-between text-[9.5px]"><span>↔ 左右</span><span id="pcAiAlignXVal" class="text-amber-300">0%</span></div>
-                      <input id="pcAiAlignX" type="range" min="-14" max="14" step="0.2" value="0" oninput="PCApp.onAiAlignInput()" class="w-full accent-amber-400">
-                    </label>
-                    <label class="block">
-                      <div class="flex justify-between text-[9.5px]"><span>↕ 上下</span><span id="pcAiAlignYVal" class="text-pink-300">0%</span></div>
-                      <input id="pcAiAlignY" type="range" min="-14" max="14" step="0.2" value="0" oninput="PCApp.onAiAlignInput()" class="w-full accent-pink-400">
-                    </label>
-                  </div>
+                </details>
+              </div>
+            </div>
+
+            <!-- ✅ 套用操作列（匯入高清圖後緊貼預覽區出現） -->
+            <div id="pcAiResultActions" class="hidden space-y-1.5">
+              <div class="grid grid-cols-2 gap-1.5">
+                <button type="button" id="pcAiApplyBtn" onclick="PCApp.applyAiRemasterResult()" class="py-2.5 px-2 rounded-2xl bg-emerald-400 text-zinc-950 neo-btn font-black text-xs active:scale-95 whitespace-nowrap">✅ 套用此高清真卡</button>
+                <button type="button" onclick="PCApp.downloadAiPreviewPng()" class="py-2.5 px-2 rounded-2xl bg-sky-200 text-zinc-950 neo-btn font-black text-xs active:scale-95 whitespace-nowrap">⬇️ 下載 PNG</button>
+              </div>
+              <button type="button" onclick="document.getElementById('pcGeminiAppImportInput').click()" class="w-full py-1.5 px-2 rounded-xl bg-zinc-100 border-2 border-cheki-dark text-zinc-700 font-black text-[11px] active:scale-95">🔄 換另一張 AI 高清圖</button>
+            </div>
+
+            <!-- 📱 精簡 2 步驟 Gemini 流程（匯入後自動收合） -->
+            <details id="pcAiWorkflowDetails" class="pc-ai-collapse pc-ai-card-box rounded-2xl border-2 border-cheki-dark bg-white p-2.5" open>
+              <summary id="pcAiWorkflowSummary" class="hidden flex items-center justify-between text-[11px] font-black text-zinc-700 cursor-pointer select-none">
+                <span>🔄 重選修復模式／重新傳圖至 Gemini</span>
+                <span class="pc-more-chevron text-zinc-400">▾</span>
+              </summary>
+              <div id="pcAiWorkflowBody" class="space-y-2">
+                <div class="flex items-center gap-2 text-xs">
+                  <label for="pcAiPresetSelect" class="text-[11px] font-black text-zinc-700 shrink-0 whitespace-nowrap">🎨 模式</label>
+                  <select id="pcAiPresetSelect" onchange="PCApp.aiState.preset=this.value" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-black text-xs">
+                    ${Object.entries(AI_PRESETS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('')}
+                  </select>
+                </div>
+                <button type="button" onclick="PCApp.sendCardToGeminiApp()" class="w-full py-2.5 px-3 rounded-2xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
+                  <span>🚀</span><span>步驟 1：複製指令並傳圖至 Gemini</span>
+                </button>
+                <button type="button" onclick="document.getElementById('pcGeminiAppImportInput').click()" class="w-full py-2.5 px-3 rounded-2xl bg-amber-300 hover:bg-amber-400 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
+                  <span>📥</span><span id="pcAiImportBtnText">步驟 2：匯入 Gemini 高清圖</span>
+                </button>
+                <div class="flex items-center justify-between gap-2 pt-0.5 text-[10px] font-bold text-zinc-500">
+                  <span id="pcAiStep2Hint" class="truncate">匯入後自動對齊五官座標</span>
+                  <button type="button" onclick="PCApp.copyPromptAndDownloadCard()" class="text-indigo-600 underline font-black shrink-0 whitespace-nowrap">備用：存圖＋複製指令</button>
                 </div>
               </div>
-            </div>
+            </details>
 
-            <div class="rounded-2xl border-2 border-cheki-dark bg-white p-2.5 text-xs">
-              <label class="text-[11px] font-black text-zinc-700 block mb-1">🎨 高清化模式</label>
-              <select id="pcAiPresetSelect" onchange="PCApp.aiState.preset=this.value" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-zinc-50 font-black text-xs">
-                ${Object.entries(AI_PRESETS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('')}
-              </select>
-            </div>
-
-            <!-- 📱 手機版 Gemini App (Ultra) 零費用聯動專區 -->
-            <div class="rounded-2xl border-2 border-cheki-dark bg-gradient-to-br from-indigo-50 via-white to-pink-50 p-3 space-y-2">
-              <div class="flex items-center justify-between gap-1">
-                <span class="font-black text-[11.5px] text-indigo-950 truncate">📱 手機 Gemini App 直連（Ultra 免 API 費）</span>
-                <span class="px-2 py-0.5 rounded-full bg-emerald-200 border border-cheki-dark text-[9px] font-black text-emerald-950 shrink-0">零額外費用</span>
-              </div>
-              <button type="button" onclick="PCApp.sendCardToGeminiApp()" class="w-full py-2.5 px-3 rounded-2xl bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
-                <span>🚀</span><span>步驟 1：複製鎖座標指令 ＋ 傳圖至 Gemini</span>
-              </button>
-              <div class="grid grid-cols-2 gap-1.5">
-                <button type="button" onclick="PCApp.copyPromptAndDownloadCard()" class="py-1.5 px-2 rounded-xl bg-white border-2 border-cheki-dark font-black text-[10.5px] text-zinc-800 active:scale-95">📋 複製指令＋存圖</button>
-                <button type="button" onclick="PCApp.openGeminiWebApp()" class="py-1.5 px-2 rounded-xl bg-sky-100 border-2 border-cheki-dark font-black text-[10.5px] text-blue-950 active:scale-95">🌐 直接打開 Gemini</button>
-              </div>
-              <button type="button" onclick="document.getElementById('pcGeminiAppImportInput').click()" class="w-full py-2.5 px-3 rounded-2xl bg-amber-300 hover:bg-amber-400 text-zinc-950 neo-btn font-black text-xs flex items-center justify-center gap-1.5 active:scale-95">
-                <span>📥</span><span id="pcAiImportBtnText">步驟 2：匯入 Gemini 高清圖（自動對齊五官）</span>
-              </button>
-              <p id="pcAiStep2Hint" class="text-[10px] font-bold text-zinc-500 leading-snug">
-                💡 匯入後系統會自動計算五官邊緣座標修正 AI 縮放與移位；亦可拉動上方滑桿微調至中線完全無縫！
-              </p>
-            </div>
-
-            <div id="pcAiResultActions" class="hidden grid grid-cols-2 gap-1.5">
-              <button type="button" id="pcAiApplyBtn" onclick="PCApp.applyAiRemasterResult()" class="py-2.5 rounded-2xl bg-emerald-400 text-zinc-950 neo-btn font-black text-xs active:scale-95">✅ 套用此高清真卡</button>
-              <button type="button" onclick="PCApp.downloadAiPreviewPng()" class="py-2.5 rounded-2xl bg-sky-200 text-zinc-950 neo-btn font-black text-xs active:scale-95">⬇️ 直接下載 (.png)</button>
-            </div>
-
-            <details id="pcAiApiAdvancedDetails" class="rounded-2xl border-2 border-zinc-300 bg-zinc-50 p-2.5 text-xs">
+            <details id="pcAiApiAdvancedDetails" class="pc-ai-collapse rounded-xl border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs">
               <summary class="font-black text-[11px] text-zinc-600 cursor-pointer select-none flex items-center justify-between">
-                <span>⚙️ 進階：改用 Gemini API Key 站內生成（分開計費）</span>
-                <span class="text-[10px] underline">展開</span>
+                <span>⚙️ 進階：自備 Gemini API Key 站內生成</span>
+                <span class="pc-more-chevron text-[10px] text-zinc-400">▾</span>
               </summary>
               <div class="pt-2.5 space-y-2">
                 <select id="pcAiModelSelect" onchange="PCApp.setAiModel(this.value)" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark bg-white font-black text-[11px]">
@@ -3913,6 +3959,7 @@ Object.assign(PCApp, {
         </div>
       `;
       document.body.appendChild(wrap);
+      this.bindAiCompareDrag();
     },
 
     // ------------------------------------------------------------------------
@@ -3996,13 +4043,13 @@ Object.assign(PCApp, {
       };
       setTxt('pcAiModalSubTitle', isBack
         ? '自動鎖定背面文字、標誌與簽名座標 · 去反光均勻底色'
-        : '自動鎖定原圖五官座標 · 去反光網點與前後無縫對比');
-      setTxt('pcAiCompareHint', isBack ? '拉動檢視文字、底色與筆跡對比' : '拉動檢視五官與細節對比');
-      setTxt('pcAiAlignTitle', isBack ? '🎯 背面版面微調（修正 AI 縮放/移位）' : '🎯 五官對位微調（修正 AI 縮放/移位）');
-      setTxt('pcAiImportBtnText', isBack ? '步驟 2：匯入 Gemini 背面高清圖（自動對齊版面）' : '步驟 2：匯入 Gemini 高清圖（自動對齊五官）');
+        : '鎖定原圖五官座標 · 去反光與前後對比');
+      setTxt('pcAiCompareHint', isBack ? '左右拖動對比文字與底色' : '左右拖動對比前後');
+      setTxt('pcAiAlignTitle', isBack ? '🎯 背面位置微調（如有偏移先展開）' : '🎯 五官位置微調（如有偏移先展開）');
+      setTxt('pcAiImportBtnText', isBack ? '步驟 2：匯入 Gemini 背面高清圖' : '步驟 2：匯入 Gemini 高清圖');
       setTxt('pcAiStep2Hint', isBack
-        ? '💡 匯入後系統會自動計算文字與標誌邊緣座標修正 AI 縮放與移位；亦可拉動上方滑桿微調至中線完全無縫！'
-        : '💡 匯入後系統會自動計算五官邊緣座標修正 AI 縮放與移位；亦可拉動上方滑桿微調至中線完全無縫！');
+        ? '匯入後自動對齊背面版面座標'
+        : '匯入後自動對齊五官座標');
       setTxt('pcAiApplyBtn', isBack ? '✅ 套用此高清卡背' : '✅ 套用此高清真卡');
     },
 
@@ -4054,6 +4101,8 @@ Object.assign(PCApp, {
       if (kInp) kInp.value = this.getStoredGeminiKey();
       const adv = document.getElementById('pcAiApiAdvancedDetails');
       if (adv) adv.open = false;
+      const alignDet = document.getElementById('pcAiAlignDetails');
+      if (alignDet) alignDet.open = false;
 
       document.getElementById('pcAiRemasterModal')?.classList.remove('hidden');
       await this.loadAiSideSource(s, slot, side);
@@ -4099,6 +4148,8 @@ Object.assign(PCApp, {
       if (box) {
         box.style.borderRadius = this.getSlotCssRadius(radPct, s);
       }
+      const alignDet = document.getElementById('pcAiAlignDetails');
+      if (alignDet) alignDet.open = false;
       this.syncAiSelectorsUI();
       await this.loadAiSideSource(s, slot, side);
     },
@@ -4366,6 +4417,12 @@ Object.assign(PCApp, {
       ['pcAiDividerLine', 'pcAiBeforeTag', 'pcAiAfterTag', 'pcAiCompareSliderWrap', 'pcAiResultActions'].forEach(id => {
         document.getElementById(id)?.classList.toggle('hidden', !hasAfter);
       });
+      const wfDet = document.getElementById('pcAiWorkflowDetails');
+      const wfSum = document.getElementById('pcAiWorkflowSummary');
+      const wfBody = document.getElementById('pcAiWorkflowBody');
+      if (wfSum) wfSum.classList.toggle('hidden', !hasAfter);
+      if (wfBody) wfBody.classList.toggle('pt-2', hasAfter);
+      if (wfDet) wfDet.open = !hasAfter;
       const rng = document.getElementById('pcAiCompareRange');
       if (rng) rng.value = String(p);
       const line = document.getElementById('pcAiDividerLine');
@@ -4380,6 +4437,35 @@ Object.assign(PCApp, {
       const line = document.getElementById('pcAiDividerLine');
       if (beforeImg) beforeImg.style.clipPath = `inset(0 ${100 - p}% 0 0)`;
       if (line) line.style.left = `${p}%`;
+    },
+
+    bindAiCompareDrag() {
+      const box = document.getElementById('pcAiCompareBox');
+      if (!box || box._dragBound) return;
+      box._dragBound = true;
+      let dragging = false;
+      const updateFromEvent = (e) => {
+        if (!this.aiState.rawAiImg) return;
+        const rect = box.getBoundingClientRect();
+        if (!rect || rect.width <= 0) return;
+        const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+        this.updateAiCompareSplit(pct);
+        const rng = document.getElementById('pcAiCompareRange');
+        if (rng) rng.value = String(Math.round(pct));
+      };
+      box.addEventListener?.('pointerdown', (e) => {
+        if (!this.aiState.rawAiImg) return;
+        dragging = true;
+        box.setPointerCapture?.(e.pointerId);
+        updateFromEvent(e);
+      });
+      box.addEventListener?.('pointermove', (e) => {
+        if (!dragging) return;
+        updateFromEvent(e);
+      });
+      const stopDrag = () => { dragging = false; };
+      box.addEventListener?.('pointerup', stopDrag);
+      box.addEventListener?.('pointercancel', stopDrag);
     },
 
     copyTextSync(text) {
@@ -4561,6 +4647,8 @@ Object.assign(PCApp, {
       if (!im) throw new Error('AI 圖片解碼失敗');
       this.aiState.rawAiImg = im;
       this.aiState.align = this.computeAutoAlignment(this.aiState.beforeCanvas, im, this.getSeriesRatioSpec(s));
+      const alignDet = document.getElementById('pcAiAlignDetails');
+      if (alignDet) alignDet.open = false;
       this.refreshAiModalPreviewState();
     },
 
