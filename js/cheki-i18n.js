@@ -223,6 +223,10 @@
       'pc.tradeDefaultNote': '面交 / 郵寄交換歡迎 DM ✨',
       'pc.showLabels': '🏷️ 顯示成員名稱與款式',
       'pc.saveAndScanNext': '⏭️ 儲存並掃下一張',
+      'pc.filterUnscanned': '📸 未掃真卡',
+      'pc.tradeCopyText': '📋 複製文字版【譲／求】',
+      'pc.tradeWatermarkPlaceholder': '浮水印 / 聯絡 ID（例：@ig_handle）',
+      'pc.editColVariants': '🏷️ 各直排款式名稱（改動即套用整欄）',
       'pc.renameGroupTitle': '✏️ 修改橫排成員名稱',
 
       'showcase.modalTitle': 'No.1 最愛應援 · ONLY ONE',
@@ -459,6 +463,10 @@
       'pc.tradeDefaultNote': '手渡し / 郵送での交換歓迎、DMください ✨',
       'pc.showLabels': '🏷️ メンバー名と種類を表示',
       'pc.saveAndScanNext': '⏭️ 保存して次をスキャン',
+      'pc.filterUnscanned': '📸 実物未撮影',
+      'pc.tradeCopyText': '📋 テキスト版【譲／求】をコピー',
+      'pc.tradeWatermarkPlaceholder': '透かし / 連絡先ID（例：@x_handle）',
+      'pc.editColVariants': '🏷️ 列ごとの種類名（変更した列全体に適用）',
       'pc.renameGroupTitle': '✏️ メンバー名を編集',
 
       'showcase.modalTitle': 'No.1 最推し · ONLY ONE',
@@ -695,6 +703,10 @@
       'pc.tradeDefaultNote': 'In-person or mail trades welcome — DM ✨',
       'pc.showLabels': '🏷️ Show member names & variants',
       'pc.saveAndScanNext': '⏭️ Save & scan next',
+      'pc.filterUnscanned': '📸 Unscanned',
+      'pc.tradeCopyText': '📋 Copy text list',
+      'pc.tradeWatermarkPlaceholder': 'Watermark / Contact ID (e.g. @handle)',
+      'pc.editColVariants': '🏷️ Column variant names (applies down column)',
       'pc.renameGroupTitle': '✏️ Rename row member',
 
       'showcase.modalTitle': 'No.1 Favorite · ONLY ONE',

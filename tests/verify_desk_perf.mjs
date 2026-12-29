@@ -495,7 +495,8 @@ assert.ok(revokedBlobUrls.length > beforeRevoke || !sandbox.getChekiThumbDisplay
 
 // Test 9: Desk GPU compositing pause & modal stacking-context isolation (prevents Android Chromium tile eviction)
 const syncLedgerJs = fs.readFileSync(path.join(repoDir, 'js/cheki-sync-ledger.js'), 'utf8');
-assert.match(swJs, /const CACHE_NAME = 'chekipocket-offline-v12';/, 'Expected sw.js CACHE_NAME === chekipocket-offline-v12');
+const swVerMatch9 = swJs.match(/const CACHE_NAME = 'chekipocket-offline-v(\d+)';/);
+assert.ok(swVerMatch9 && Number(swVerMatch9[1]) >= 12, `Expected sw.js CACHE_NAME >= v12, got ${swVerMatch9?.[1]}`);
 assert.ok(/#tab-desk\s*\{[^}]*isolation:\s*isolate;/.test(remasterJs), 'Expected #tab-desk isolation: isolate');
 assert.ok(/#tab-desk\s*\{[^}]*z-index:\s*0;/.test(remasterJs), 'Expected #tab-desk z-index: 0');
 assert.ok(/#deskCanvas\s*\{[^}]*isolation:\s*isolate;/.test(remasterJs), 'Expected #deskCanvas isolation: isolate');

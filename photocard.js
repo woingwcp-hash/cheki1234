@@ -1588,12 +1588,16 @@ window.PCApp = {
               </div>
               <div>
                 <label class="font-black block mb-1">🎴 每排款式數</label>
-                <input id="pcEditSeriesCols" type="number" min="1" max="6" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark font-black bg-white">
+                <input id="pcEditSeriesCols" type="number" min="1" max="6" oninput="PCApp.renderEditSeriesVariantInputs(this.value, { preserveDrafts: true })" onchange="PCApp.renderEditSeriesVariantInputs(this.value, { preserveDrafts: true })" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark font-black bg-white">
               </div>
             </div>
             <div>
               <label class="font-black block mb-1">👑 各橫排成員名單（每行一位）</label>
               <textarea id="pcEditSeriesMembers" rows="5" class="w-full px-3 py-2 rounded-xl border-2 border-cheki-dark font-bold bg-white leading-relaxed"></textarea>
+            </div>
+            <div id="pcEditSeriesVariantsWrap" class="space-y-1">
+              <label class="font-black block text-[11px]">${this.esc(this.tr('pc.editColVariants', '🏷️ 各直排款式名稱（改動即套用整欄）'))}</label>
+              <div id="pcEditSeriesVariantsGrid" class="grid grid-cols-3 gap-1.5"></div>
             </div>
             <div class="rounded-2xl border-2 border-cheki-dark bg-sky-50/70 p-2.5 space-y-2">
               <span class="font-black text-[11px] block">🧩 增減卡格（目前共 <strong id="pcEditSeriesSlotCount" class="text-indigo-700">0</strong> 格）</span>
@@ -1815,7 +1819,86 @@ window.PCApp = {
     document.getElementById('pcEditSeriesCols').value = String(cols);
     document.getElementById('pcEditSeriesMembers').value = groupNames.join('\n');
     document.getElementById('pcEditSeriesSlotCount').textContent = String(s.slots.length);
+    this.renderEditSeriesVariantInputs(cols, { preserveDrafts: false });
     document.getElementById('pcEditSeriesModal')?.classList.remove('hidden');
+  },
+
+  renderEditSeriesVariantInputs(colsOverride = null, opts = {}) {
+    const grid = document.getElementById('pcEditSeriesVariantsGrid');
+    const s = this.getActiveSeries();
+    if (!grid || !s) return;
+    const cols = Math.max(1, Math.min(6, Number(colsOverride ?? document.getElementById('pcEditSeriesCols')?.value) || s.groupCols || 3));
+    const preserve = Boolean(opts.preserveDrafts);
+    const prevDrafts = {};
+    if (preserve && typeof grid.querySelectorAll === 'function') {
+      [...grid.querySelectorAll('input[data-col-idx]')].forEach(el => {
+        const ci = Number(el.dataset?.colIdx ?? el.getAttribute?.('data-col-idx'));
+        if (Number.isInteger(ci)) {
+          prevDrafts[ci] = {
+            value: String(el.value ?? ''),
+            origVal: String(el.dataset?.origVal ?? el.getAttribute?.('data-orig-val') ?? ''),
+          };
+        }
+      });
+    }
+    const fallbackVariants = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const html = [];
+    for (let c = 0; c < cols; c++) {
+      const counts = new Map();
+      let firstVal = '';
+      (s.slots || []).forEach((sl, i) => {
+        if (i % cols !== c) return;
+        const v = String(sl.variant || '').trim();
+        if (!v) return;
+        if (!firstVal) firstVal = v;
+        counts.set(v, (counts.get(v) || 0) + 1);
+      });
+      let baseName = firstVal;
+      let bestCnt = 0;
+      counts.forEach((cnt, name) => {
+        if (cnt > bestCnt) { bestCnt = cnt; baseName = name; }
+      });
+      const placeholder = fallbackVariants[c] || String(c + 1);
+      const draft = prevDrafts[c];
+      const origVal = draft ? draft.origVal : baseName;
+      const curVal = draft ? draft.value : baseName;
+      html.push(
+        `<label class="flex items-center gap-1 min-w-0">` +
+        `<span class="text-[10px] font-black text-zinc-500 shrink-0">#${c + 1}</span>` +
+        `<input type="text" data-col-idx="${c}" data-orig-val="${this.esc(origVal)}" value="${this.esc(curVal)}" placeholder="${this.esc(placeholder)}" class="w-full min-w-0 px-2 py-1.5 rounded-xl border-2 border-cheki-dark font-bold text-[11px] bg-white">` +
+        `</label>`
+      );
+    }
+    grid.innerHTML = html.join('');
+    grid.className = cols <= 2 ? 'grid grid-cols-2 gap-1.5' : 'grid grid-cols-3 gap-1.5';
+  },
+
+  async batchRenameVariantColumn(colIdx, newName) {
+    const s = this.getActiveSeries();
+    if (!s) return false;
+    const cols = Math.max(1, Math.min(6, Number(s.groupCols) || 3));
+    const c = Number(colIdx);
+    const trimmed = String(newName ?? '').trim();
+    if (!Number.isInteger(c) || c < 0 || c >= cols || !trimmed) return false;
+    let changed = 0;
+    (s.slots || []).forEach((sl, i) => {
+      if (i % cols === c) {
+        if (sl.variant !== trimmed) changed++;
+        sl.variant = trimmed;
+      }
+    });
+    if (!changed) return true;
+    const ok = await this.saveSeries(s, { metaOnly: true });
+    if (!ok) {
+      await this.loadSeriesList();
+      this.renderDex();
+      return false;
+    }
+    this.renderDex();
+    if (typeof window.showChekiToast === 'function') {
+      window.showChekiToast(`✅ 已將第 ${c + 1} 欄批次改名為「${trimmed}」`);
+    }
+    return true;
   },
 
   closeEditSeriesModal() { document.getElementById('pcEditSeriesModal')?.classList.add('hidden'); },
@@ -1882,6 +1965,7 @@ window.PCApp = {
     if (colsEl) colsEl.value = String(cols);
     if (membersEl) membersEl.value = draftMemberLines.join('\n');
     if (countEl) countEl.textContent = String(s.slots.length);
+    this.renderEditSeriesVariantInputs(cols, { preserveDrafts: true });
     this.renderDex();
   },
 
@@ -1892,6 +1976,18 @@ window.PCApp = {
     const nextRatio = document.getElementById('pcEditSeriesRatio')?.value || '63x88';
     const nextCols = Math.max(1, Math.min(6, Number(document.getElementById('pcEditSeriesCols')?.value) || s.groupCols || 3));
     const memberLines = (document.getElementById('pcEditSeriesMembers')?.value || '').split(/\r?\n/).map(x => x.trim());
+    const varGrid = document.getElementById('pcEditSeriesVariantsGrid');
+    const colVariantUpdates = new Map();
+    if (varGrid && typeof varGrid.querySelectorAll === 'function') {
+      [...varGrid.querySelectorAll('input[data-col-idx]')].forEach(el => {
+        const c = Number(el.dataset?.colIdx ?? el.getAttribute?.('data-col-idx'));
+        const nextVal = String(el.value ?? '').trim();
+        const origVal = String(el.dataset?.origVal ?? el.getAttribute?.('data-orig-val') ?? '').trim();
+        if (Number.isInteger(c) && c >= 0 && c < nextCols && nextVal && nextVal !== origVal) {
+          colVariantUpdates.set(c, nextVal);
+        }
+      });
+    }
 
     if (nextTitle) s.title = nextTitle;
     s.cardRatio = nextRatio;
@@ -1900,6 +1996,8 @@ window.PCApp = {
       sl.idx = i + 1;
       sl.groupIdx = Math.floor(i / nextCols);
       if (memberLines[sl.groupIdx]) sl.member = memberLines[sl.groupIdx];
+      const col = i % nextCols;
+      if (colVariantUpdates.has(col)) sl.variant = colVariantUpdates.get(col);
     });
 
     const ok = await this.saveSeries(s, { metaOnly: true });
@@ -2267,7 +2365,7 @@ window.PCApp = {
         </div>
 
         <div class="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
-          ${[['ALL', this.tr('pc.filterAll', '📁 全部')], ['OWNED', this.tr('pc.filterOwned', '✨ 已擁有')], ['MISSING', this.tr('pc.filterMissing', '🔒 未點亮')], ['TRADE', this.tr('pc.filterDup', '🔁 複數/求換')]].map(([k, lab]) => `
+          ${[['ALL', this.tr('pc.filterAll', '📁 全部')], ['OWNED', this.tr('pc.filterOwned', '✨ 已擁有')], ['MISSING', this.tr('pc.filterMissing', '🔒 未點亮')], ['TRADE', this.tr('pc.filterDup', '🔁 複數/求換')], ['UNSCANNED', this.tr('pc.filterUnscanned', '📸 未掃真卡')]].map(([k, lab]) => `
             <button type="button" onclick="PCApp.setFilter('${k}')" class="pc-filter-pill px-2.5 py-1 rounded-full border-2 border-cheki-dark text-[10px] font-black shrink-0 ${this.state.filter === k ? 'pc-filter-pill-active bg-indigo-600 text-white' : 'bg-white text-zinc-700'}">${this.esc(lab)}</button>
           `).join('')}
         </div>
@@ -2286,6 +2384,7 @@ window.PCApp = {
             if (this.state.filter === 'OWNED') return x.qty > 0;
             if (this.state.filter === 'MISSING') return x.qty === 0;
             if (this.state.filter === 'TRADE') return x.qty > 1 || x.wish;
+            if (this.state.filter === 'UNSCANNED') return !this.hasSlotImg(x, 'realImg');
             return true;
           });
           if (visibleArr.length === 0) return '';
@@ -5099,6 +5198,14 @@ Object.assign(PCApp, {
           if (translated && translated !== 'pc.tradeDefaultNote') return translated;
         } catch (_) {}
         return '面交 / 郵寄交換歡迎 DM ✨';
+      })(),
+      watermark: (() => {
+        try {
+          if (typeof localStorage !== 'undefined') {
+            return localStorage.getItem('pc_trade_watermark') || '';
+          }
+        } catch (_) {}
+        return '';
       })()
     },
     posterCfg: { cols: 6, dimMissing: true, showLabels: true },
@@ -5337,11 +5444,13 @@ Object.assign(PCApp, {
                 <span>${this.esc(this.tr('pc.showLabels', '🏷️ 顯示成員名稱與款式'))}</span>
               </label>
               <input id="pcTradeNoteInput" type="text" value="${this.esc(this.tradeCfg.note || '')}" oninput="PCApp.onTradeNoteInput(this.value)" placeholder="輸入交換條件備註..." class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark font-bold text-xs bg-zinc-50">
+              <input id="pcTradeWatermarkInput" type="text" value="${this.esc(this.tradeCfg.watermark || '')}" oninput="PCApp.onTradeWatermarkInput(this.value)" placeholder="${this.esc(this.tr('pc.tradeWatermarkPlaceholder', '浮水印 / 聯絡 ID（例：@ig_handle）'))}" class="w-full px-2.5 py-1.5 rounded-xl border-2 border-cheki-dark font-bold text-xs bg-zinc-50">
             </div>
             <div class="grid grid-cols-2 gap-2">
               <button type="button" onclick="PCApp.exportTradeSheet(false)" class="py-2.5 rounded-2xl bg-cheki-accent text-white neo-btn font-black text-xs">⬇️ 下載換卡圖</button>
               <button type="button" onclick="PCApp.exportTradeSheet(true)" class="py-2.5 rounded-2xl bg-sky-300 text-zinc-950 neo-btn font-black text-xs">📤 分享至 X / IG</button>
             </div>
+            <button id="pcTradeCopyTextBtn" type="button" onclick="PCApp.copyTradeListText()" class="w-full py-2.5 rounded-2xl bg-emerald-300 text-zinc-950 neo-btn font-black text-xs active:scale-95">${this.esc(this.tr('pc.tradeCopyText', '📋 複製文字版【譲／求】'))}</button>
           </div>
         </div>
 
@@ -6639,6 +6748,8 @@ Object.assign(PCApp, {
       this.tradeCfg.seekMode = s.slots.some(x => x.wish) ? 'wish' : 'missing';
       const noteInp = document.getElementById('pcTradeNoteInput');
       if (noteInp) noteInp.value = this.tradeCfg.note || '';
+      const wmInp = document.getElementById('pcTradeWatermarkInput');
+      if (wmInp) wmInp.value = this.tradeCfg.watermark || '';
       this.updateTradeButtonsUI();
       document.getElementById('pcTradeModal')?.classList.remove('hidden');
       this.renderTradeSheetCanvas();
@@ -6651,6 +6762,50 @@ Object.assign(PCApp, {
       try { if (typeof localStorage !== 'undefined') localStorage.setItem('pc_trade_note', String(v ?? '')); } catch (_) {}
       clearTimeout(this._tTimer);
       this._tTimer = setTimeout(() => this.renderTradeSheetCanvas(), 220);
+    },
+    onTradeWatermarkInput(v) {
+      this.tradeCfg.watermark = String(v ?? '');
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem('pc_trade_watermark', this.tradeCfg.watermark); } catch (_) {}
+      clearTimeout(this._tTimer);
+      this._tTimer = setTimeout(() => this.renderTradeSheetCanvas(), 220);
+    },
+
+    buildTradeListText(seriesOverride = null) {
+      const s = seriesOverride || this.getActiveSeries();
+      if (!s) return '';
+      const seekMode = this.tradeCfg.seekMode;
+      const isSeekSlot = (sl) => seekMode === 'wish' ? Boolean(sl.wish) : sl.qty === 0;
+      const fmtSlot = (sl, withExtra = false) => {
+        const member = String(sl.member || '').trim() || `#${sl.idx}`;
+        const variant = String(sl.variant || '').trim();
+        const extra = withExtra ? Math.max(0, (Number(sl.qty) || 0) - 1) : 0;
+        const label = variant ? `${member}·${variant}` : member;
+        return (withExtra && extra > 1) ? `${label}×${extra}` : label;
+      };
+      const giveSlots = (s.slots || []).filter(sl => (Number(sl.qty) || 0) > 1);
+      const seekSlots = (s.slots || []).filter(sl => isSeekSlot(sl));
+      const wm = String(this.tradeCfg.watermark || '').trim();
+      const note = String(this.tradeCfg.note || '').trim();
+      const lines = [`🃏 ${s.title}${wm ? ` (${wm})` : ''}`];
+      lines.push(`【譲】${giveSlots.length ? giveSlots.map(sl => fmtSlot(sl, true)).join(' / ') : '（暫無）'}`);
+      lines.push(`【求】${seekSlots.length ? seekSlots.map(sl => fmtSlot(sl, false)).join(' / ') : '（暫無）'}`);
+      if (note) lines.push(note);
+      return lines.join('\n');
+    },
+
+    async copyTradeListText() {
+      const text = this.buildTradeListText();
+      if (!text) return { ok: false, text: '' };
+      let ok = false;
+      try {
+        ok = await this.copyTextReliable(text);
+      } catch (_) {
+        ok = this.copyTextSync(text);
+      }
+      if (typeof window.showChekiToast === 'function') {
+        window.showChekiToast(ok ? '✅ 已複製文字版【譲／求】！' : '⚠️ 複製失敗，請手動選取複製');
+      }
+      return { ok, text };
     },
 
     updateTradeButtonsUI() {
@@ -6778,9 +6933,44 @@ Object.assign(PCApp, {
         });
       }
 
+      const wm = String(this.tradeCfg.watermark || '').trim();
+      if (wm && typeof ctx.save === 'function' && typeof ctx.clip === 'function') {
+        ctx.save();
+        this.pcRoundRectPath(ctx, pad, headerH, W - pad * 2, gridH, 16);
+        ctx.clip();
+        if (typeof ctx.translate === 'function' && typeof ctx.rotate === 'function') {
+          ctx.translate(W / 2, headerH + gridH / 2);
+          ctx.rotate((-24 * Math.PI) / 180);
+          ctx.font = '900 28px "Zen Maru Gothic", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const spanX = Math.max(W, gridH) + 320;
+          const spanY = Math.max(W, gridH) + 320;
+          const wmWidth = Math.max(120, (typeof ctx.measureText === 'function' ? ctx.measureText(wm).width : wm.length * 18));
+          const stepX = Math.max(240, Math.round(wmWidth + 110));
+          const stepY = 150;
+          for (let wy = -spanY; wy <= spanY; wy += stepY) {
+            const rowOffset = (Math.round((wy + spanY) / stepY) % 2) * (stepX / 2);
+            for (let wx = -spanX + rowOffset; wx <= spanX; wx += stepX) {
+              ctx.lineWidth = 4;
+              ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+              if (typeof ctx.strokeText === 'function') ctx.strokeText(wm, wx, wy);
+              ctx.fillStyle = 'rgba(39,34,40,0.16)';
+              ctx.fillText(wm, wx, wy);
+            }
+          }
+        } else {
+          ctx.font = '900 28px "Zen Maru Gothic", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = 'rgba(39,34,40,0.16)';
+          ctx.fillText(wm, W / 2, headerH + gridH / 2);
+        }
+        ctx.restore();
+      }
+
       const nick = (typeof userOshiProfile !== 'undefined' && userOshiProfile?.nickname) ? userOshiProfile.nickname : 'ChekiPocket Photocard Dex';
       ctx.fillStyle = '#52525B'; ctx.font = '900 20px "Zen Maru Gothic", sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(`✨ ${nick}  ·  ${this.localDateStr()} ✨`, W / 2, H - 30);
+      ctx.fillText(`✨ ${nick}${wm ? `  ·  ${wm}` : ''}  ·  ${this.localDateStr()} ✨`, W / 2, H - 30);
       ctx.textAlign = 'left';
     },
 

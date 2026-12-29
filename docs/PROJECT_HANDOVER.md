@@ -1,6 +1,6 @@
 # ChekiPocket — Project Handover & Engineering Guide
 
-Last updated: `2026-12-26` (baseline commit: `c013e02` + PhotocardDB v2 & UX upgrades)
+Last updated: `2026-12-29` (baseline commit: `d10cb12` + Photocard trade/filter pack)
 
 ## 1. Project Overview & Live URLs
 - **Name**: ChekiPocket (`chekipocket`, `v1.0.1` / Android `versionCode 2`)
@@ -22,9 +22,9 @@ Last updated: `2026-12-26` (baseline commit: `c013e02` + PhotocardDB v2 & UX upg
   - Followed by deferred **`photocard.js`** (Photocard Dex v2.0 + Slicer + Quad Scanner + Gemini AI HD + Export/Trade/Backup) and **`oshi-showcase.js`**.
   - Deterministic startup registers **26 `ChekiBootstrap.register(...)` plugins** (no legacy `setTimeout` boot chains).
 - **`assets/tailwind.css`**: Precompiled local Tailwind CSS (NO online CDN; source config in `tailwind.config.js`).
-- **`sw.js`**: Offline Service Worker (`.nojekyll` enabled for GitHub Pages). Current cache: **`chekipocket-offline-v12`**.
+- **`sw.js`**: Offline Service Worker (`.nojekyll` enabled for GitHub Pages). Current cache: **`chekipocket-offline-v13`**.
 - **`scripts/prepare-web-dist.mjs`**: Allowlists only runtime web files (`index.html`, `privacy.html`, `manifest.json`, `sw.js`, `photocard.js`, `oshi-showcase.js`, `js/`, `assets/`) into `dist/` for Capacitor Android sync (`docs/`, `tests/`, `store-assets/` are excluded from `dist/`).
-- **`tests/`**: Portable Node verification runner (`npm test` → `tests/run-all.mjs`) running syntax checks + all 17 `tests/verify_*.mjs` suites.
+- **`tests/`**: Portable Node verification runner (`npm test` → `tests/run-all.mjs`) running syntax checks + all 18 `tests/verify_*.mjs` suites.
 
 ## 3. Storage & Performance Architecture
 - **Cheki (`ChekiPocketDB`, `DB_VERSION = 2`)**:
@@ -57,9 +57,14 @@ Last updated: `2026-12-26` (baseline commit: `c013e02` + PhotocardDB v2 & UX upg
   - Added member name + variant label pills & toggles (`#pcPosterShowLabelsCb`, `#pcTradeShowLabelsCb`) on Showcase Poster and Trade Sheet canvases.
   - Added inline Dark-Mode-friendly `#pcRenameGroupModal` (retaining `prompt()` fallback when modal is absent) and fixed `#pcEditSeriesModal` / `#pcRenameGroupModal` backdrop utility (`bg-black/85`).
   - Fixed stale Gemini fallback alert text (`備用：存圖＋複製指令`) and added trilingual `zh-Hant`/`ja`/`en` keys (`pc.showLabels`, `pc.saveAndScanNext`, `pc.renameGroupTitle`).
-- **Desk Modal GPU Compositing Fix (`sw.js` `v12`)**:
+- **`d10cb12` — Desk Modal GPU Compositing Fix (`sw.js` `v12`)**:
   - Isolated `#tab-desk` / `#deskCanvas` (`position: relative; z-index: 0; isolation: isolate;`) and paused `#deskCardsLayer` paint/GPU tiles (`visibility: hidden !important`) via `body.cheki-modal-open` (plus `:has()` fallback and lightweight `MutationObserver` in `window.syncDeskModalPauseState`) whenever any of the 22 full-screen modals is open — excluding `#deskBgModal` so live Desk preview stays visible.
   - Removed permanent `forwards` transform pinning on `.tab-enter-active`, `modalSpringPop` (ending at `transform: none`), and `.cheki-popover-anim`; removed `backdrop-blur-[1px]` from `#topMoreToolsModalWrap` backdrop; cleared identity `transform` on `#deskCardsLayer` at default `(pan=0, zoom=100)`.
+- **Photocard Trade & Sorting Productivity Pack (`sw.js` `v13`, `18/18` tests)**:
+  - Added one-tap text-format trade list copy (`buildTradeListText` / `copyTradeListText`, `#pcTradeCopyTextBtn`) respecting `seekMode` (`missing` / `wish`), grouping extras (`×extra`), watermark ID, and trade note.
+  - Added persisted trade watermark / contact ID (`tradeCfg.watermark`, `localStorage` `pc_trade_watermark`, `#pcTradeWatermarkInput`) rendered diagonally over the card grid area and in the footer of `renderTradeSheetCanvas()`.
+  - Added vertical column variant batch rename inside `#pcEditSeriesModal` (`#pcEditSeriesVariantsWrap` / `#pcEditSeriesVariantsGrid`, `renderEditSeriesVariantInputs`, `batchRenameVariantColumn`) with `metaOnly: true` fast saves and draft/custom-name preservation (`dataset.origVal`).
+  - Added `'UNSCANNED'` filter pill (`!hasSlotImg(x, 'realImg')`, works on unhydrated v2 `_imgFlags`) in `renderDex()` plus trilingual `zh-Hant`/`ja`/`en` keys (`pc.filterUnscanned`, `pc.tradeCopyText`, `pc.tradeWatermarkPlaceholder`, `pc.editColVariants`).
 
 ## 5. Non-Negotiable Engineering Invariants
 1. **Local Tailwind CSS only**: Never add Tailwind CDN. Verify any new utility class exists in `assets/tailwind.css` before using it (or write custom CSS inside `#pcDexCleanStyle` / rebuild `assets/tailwind.css`).
@@ -78,7 +83,7 @@ Last updated: `2026-12-26` (baseline commit: `c013e02` + PhotocardDB v2 & UX upg
 
 ## 6. Verification & Release SOP
 ```bash
-# 1. Run JS syntax checks + all 17 Node test suites
+# 1. Run JS syntax checks + all 18 Node test suites
 npm test
 
 # 2. Rebuild allowlisted web bundle and sync Android Capacitor assets
